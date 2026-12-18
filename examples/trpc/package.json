@@ -6,7 +6,8 @@
     "dev": "concurrently -k -n db,server,client -c gray,magenta,cyan \"pnpm --filter @examples/shared db\" \"pnpm dev:server\" \"vite\"",
     "dev:server": "tsx watch server/index.ts",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "tsx test/e2e.ts"
+    "test:e2e": "tsx test/e2e.ts",
+    "test:sse": "tsx test/sse.ts"
   },
   "dependencies": {
     "@examples/shared": "workspace:*",
@@ -28,6 +29,7 @@
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^10.1.0",
+    "eventsource": "^4",
     "tsx": "^4.23.16",
     "typescript": "^5.9.2",
     "vite": "^8.4.4"

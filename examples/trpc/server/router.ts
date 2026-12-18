@@ -1,22 +1,28 @@
 import { initTRPC } from "@trpc/server";
+import type { CreateHTTPContextOptions } from "@trpc/server/adapters/standalone";
 import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
 import {
   addItem,
   counter,
-  createSession,
   deleteItem,
   fileContent,
   itemCount,
+  sessionId,
+  sessions,
+  untilClose,
   setCounter,
 } from "@examples/shared";
 import { live } from "reactivly";
 import { z } from "zod";
 
-/** Called once per WebSocket connection: one Solid root per client. */
-export function createContext({ res }: CreateWSSContextFnOptions) {
-  const session = createSession();
-  res.once("close", session.dispose);
-  return { session };
+/**
+ * One session per cookie, for both transports. Over WebSocket, createContext runs once per
+ * connection: the session is held until the socket closes, and found again after a reconnection.
+ * Over HTTP/SSE it runs per request: held for the request (the whole stream, for a subscription).
+ */
+export function createContext({ req, res }: CreateHTTPContextOptions | CreateWSSContextFnOptions) {
+  const id = sessionId(req, (cookie) => "setHeader" in res && res.setHeader("Set-Cookie", cookie));
+  return { session: sessions.hold(id, untilClose(res)) };
 }
 
 const t = initTRPC.context<typeof createContext>().create();
@@ -28,7 +34,7 @@ export const appRouter = t.router({
   }),
   increment: t.procedure
     .input(z.object({ by: z.number().int() }))
-    .mutation(({ input }) => setCounter((n) => n + input.by)),
+    .mutation(({ input }) => void setCounter((n) => n + input.by)),
 
   // External sources
   file: t.procedure.subscription(async function* ({ signal }) {

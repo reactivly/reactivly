@@ -2,13 +2,22 @@ import { useMutation } from "@tanstack/react-query";
 import { useSubscription } from "@trpc/tanstack-react-query";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
-import { trpc } from "./trpc.ts";
+import { trpc, transport } from "./trpc.ts";
 
 export function App() {
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 640, margin: "2rem auto", lineHeight: 1.6 }}>
       <h1>Reactivly × tRPC</h1>
-      <p>Open this page in two tabs: global state is shared, session state is not.</p>
+      <p>
+        Transport: <b>{transport === "ws" ? "WebSocket" : "SSE"}</b> ·{" "}
+        <a href={transport === "ws" ? "?transport=sse" : "?transport=ws"}>
+          switch to {transport === "ws" ? "SSE" : "WebSocket"}
+        </a>
+      </p>
+      <p>
+        Global state is shared by every client. Session state follows a cookie: it survives a reload and a change
+        of transport; open a private window for another session.
+      </p>
       <Counter />
       <File />
       <User />

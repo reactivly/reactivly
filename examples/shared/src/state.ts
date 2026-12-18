@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { watchFile } from "reactivly/fs";
 import { createPgListener } from "reactivly/pg";
+import { createSessions } from "reactivly";
 import { DATABASE_URL, db, items, type Item } from "./db.js";
 
 /* ---------- Global: module level, shared by every client ---------- */
@@ -62,3 +63,12 @@ export function createSession() {
 }
 
 export type Session = ReturnType<typeof createSession>;
+
+/* ---------- Sessions identified by a cookie ---------- */
+
+/**
+ * One session per cookie, not per connection: it survives reconnections and is shared by
+ * every request of a client (SSE subscriptions, HTTP mutations). Disposed 30 s after its
+ * last request ends.
+ */
+export const sessions = createSessions(() => createSession(), { ttl: 30_000 });

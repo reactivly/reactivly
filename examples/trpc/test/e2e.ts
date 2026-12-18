@@ -1,18 +1,62 @@
-// End-to-end check against a running server: two clients, global vs session state, Postgres, file.
-import { createTRPCClient, createWSClient, wsLink } from "@trpc/client";
+// End-to-end check against a running server (pnpm dev:server + the database).
+// Usage: tsx test/e2e.ts [ws|sse]. Two clients with their own session cookie; a third one
+// reuses the first cookie, over the other transport.
+import { createTRPCClient, createWSClient, httpBatchLink, httpSubscriptionLink, splitLink, wsLink } from "@trpc/client";
+import { EventSource } from "eventsource";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { LiveState } from "reactivly";
+import WS from "ws";
 import type { AppRouter } from "../server/router.ts";
 
+type Transport = "ws" | "sse";
+const transport: Transport = process.argv[2] === "sse" ? "sse" : "ws";
+const other: Transport = transport === "ws" ? "sse" : "ws";
+console.log(`transport: ${transport}`);
+const URL_ = "http://localhost:2022";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const connect = () => {
-  const ws = createWSClient({ url: "ws://localhost:2022" });
-  return { ws, client: createTRPCClient<AppRouter>({ links: [wsLink({ client: ws })] }) };
-};
+
+/** A client that keeps its session cookie, like a browser. */
+async function connect(via: Transport, cookie?: string) {
+  if (!cookie) {
+    const res = await fetch(`${URL_}/counter`); // any request: the server answers with Set-Cookie
+    cookie = res.headers.get("set-cookie")!.split(";")[0]!;
+  }
+  const headers = { cookie };
+  const links =
+    via === "ws"
+      ? [
+          wsLink({
+            client: createWSClient({
+              url: "ws://localhost:2022",
+              // Browsers send the cookie on the upgrade; in Node, pass it explicitly.
+              WebSocket: class extends WS {
+                constructor(url: string, protocols?: string | string[]) {
+                  super(url, protocols, { headers });
+                }
+              } as unknown as typeof WebSocket,
+            }),
+          }),
+        ]
+      : [
+          splitLink({
+            condition: (op) => op.type === "subscription",
+            true: httpSubscriptionLink({
+              url: URL_,
+              EventSource,
+              eventSourceOptions: {
+                fetch: (input, init) => fetch(input, { ...init, headers: { ...init?.headers, ...headers } }),
+              },
+            }),
+            false: httpBatchLink({ url: URL_, headers }),
+          }),
+        ];
+  return { client: createTRPCClient<AppRouter>({ links }), cookie };
+}
+
 function watch<T>(sub: (o: { onData: (d: LiveState<T>) => void; onError: (e: unknown) => void }) => { unsubscribe(): void }) {
   const states: LiveState<T>[] = [];
-  const s = sub({ onData: (d) => states.push(d), onError: (e) => console.error("sub error", e) });
+  const s = sub({ onData: (d) => states.push(d as LiveState<T>), onError: (e) => console.error("sub error", e) });
   const last = () => states.at(-1);
   const value = () => { const l = last(); return l && l.status !== "loading" ? (l as { value?: T }).value : undefined; };
   return { states, last, value, unsubscribe: s.unsubscribe };
@@ -23,8 +67,9 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
   console.log(`${ok ? "✓" : "✗"} ${name}`, ok ? "" : JSON.stringify(detail));
 };
 
-const a = connect();
-const b = connect();
+const a = await connect(transport);
+const b = await connect(transport);
+check("each client gets its own session cookie", a.cookie !== b.cookie, [a.cookie, b.cookie]);
 
 const counterA = watch<number>((o) => a.client.counter.subscribe(undefined, o));
 const counterB = watch<number>((o) => b.client.counter.subscribe(undefined, o));
@@ -34,15 +79,15 @@ const postsA = watch<{ id: number; name: string }[]>((o) => a.client.posts.subsc
 const postsB = watch<{ id: number; name: string }[]>((o) => b.client.posts.subscribe(undefined, o));
 const countA = watch<number>((o) => a.client.itemCount.subscribe(undefined, o));
 const fileA = watch<string>((o) => a.client.file.subscribe(undefined, o));
-await sleep(800);
+await sleep(1000);
 
 const c0 = counterB.value()!;
 await a.client.increment.mutate({ by: 2 });
-await sleep(200);
+await sleep(300);
 check("global counter is shared", counterB.value() === c0 + 2, counterB.last());
 
 await a.client.login.mutate({ name: "alice" });
-await sleep(200);
+await sleep(300);
 check("session user changes for A", userA.value() === "alice", userA.last());
 check("session user does not leak to B", userB.value() === null, userB.last());
 
@@ -77,8 +122,14 @@ check("file change is pushed", fileA.value() === original + "!", fileA.last());
 await writeFile(file, original);
 await sleep(300);
 
-for (const s of [counterA, counterB, userA, userB, postsA, postsB, countA, fileA]) s.unsubscribe();
-a.ws.close();
-b.ws.close();
+// "Reload" over the other transport: drop every stream of A, come back with the same cookie.
+for (const s of [counterA, userA, postsA, countA, fileA]) s.unsubscribe();
+await sleep(300);
+const a2 = await connect(other, a.cookie);
+const userA2 = watch<string | null>((o) => a2.client.user.subscribe(undefined, o));
+await sleep(500);
+check(`the session survives a reload over ${other} (same cookie)`, userA2.value() === "alice", userA2.last());
+
+for (const s of [userA2, counterB, userB, postsB]) s.unsubscribe();
 console.log(failures ? `${failures} failure(s)` : "all good");
 process.exit(failures ? 1 : 0);

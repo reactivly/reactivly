@@ -26,6 +26,7 @@
 |---|---|
 | `live(fn, { signal })` | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort` |
 | `LiveState<T>` (type) | Format partagé entre le serveur et les hooks client |
+| `createSessions(create, { ttl })` | Registre de sessions par identifiant (cookie, jeton) : nécessaire en SSE (une requête par appel) et pour retrouver la session après une reconnexion WebSocket. `hold(id, signal)` garde la session tant que la requête dure, puis `ttl` ms |
 | `createPgListener(config)` (`reactivly/pg`) | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe |
 | `notifyTriggerSql(table)`, `channelFor(table)` (`reactivly/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration |
 | `watchFile(path)` (`reactivly/fs`) | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques |
@@ -88,8 +89,10 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 
 ### Mise en place de la session dans le transport
 
-- **tRPC** : appeler `createSession()` dans `createContext`, qui est exécuté une fois par connexion WebSocket.
-- **oRPC** : le contexte est recalculé à chaque appel. Créer la session dans `wss.on("connection")`, la capturer dans `handler.upgrade(ws, { context: () => ({ session }) })` et appeler `session.dispose()` sur `close`.
+- **Session liée à la connexion (WebSocket seul)** :
+  - **tRPC** : appeler `createSession()` dans `createContext`, qui est exécuté une fois par connexion WebSocket.
+  - **oRPC** : le contexte est recalculé à chaque appel. Créer la session dans `wss.on("connection")`, la capturer dans `handler.upgrade(ws, { context: () => ({ session }) })` et appeler `session.dispose()` sur `close`.
+- **Session par cookie (WebSocket et SSE, ce que font les exemples)** : `sessions.hold(id, signal)` dans `createContext` (tRPC, les deux adaptateurs) ou par requête HTTP et par connexion WebSocket (oRPC), avec un signal qui s'interrompt à la fermeture de la réponse ou du socket. Le cookie est posé par la première réponse HTTP ou par la réponse d'upgrade WebSocket (événement `headers` de `ws`).
 
 ## 4. Primitives Solid 2 utilisées
 
@@ -137,7 +140,7 @@ examples/orpc/
 
 | Sous-chemin | Contenu | Peers nécessaires |
 |---|---|---|
-| `reactivly` | `live`, `LiveState` | `@solidjs/signals` |
+| `reactivly` | `live`, `LiveState`, `createSessions` | `@solidjs/signals` |
 | `reactivly/pg` | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
 | `reactivly/fs` | `watchFile` | — |
 | `reactivly/react` (plus tard) | Hook `LiveState` | `react` |
@@ -173,7 +176,7 @@ Commande locale : `pnpm check:package`.
 2. ✅ **Vérifier Solid sur Node** : `test/solid-contract.test.ts` (8 tests de contrat, à relancer à chaque mise à jour de Solid).
 3. ✅ **Pont `live`** : `test/live.test.ts` (11 tests : états, erreurs, consommateur lent, nettoyage, partage d'un memo lazy, isolation des sessions, projections).
 4. ✅ **Adaptateurs** : `reactivly/pg` (client simulé) et `reactivly/fs` (vrais fichiers).
-5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, deux transports, client React). Tests de bout en bout (13 vérifications par transport) et test d'annulation oRPC. Voir `examples/README.md`.
+5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, chacun en WebSocket et en SSE sur le même port, session par cookie, client React). Tests de bout en bout (15 vérifications, pour chaque bibliothèque et chaque transport, dont la reprise de session sur l'autre transport), tests SSE autonomes et test d'annulation oRPC. Voir `examples/README.md`.
 6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
 7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ build et contrôles dans `release.yml`. Reste : premier changeset et publication.
 
@@ -190,5 +193,5 @@ Commande locale : `pnpm check:package`.
 5. ✅ **Calcul remplacé** : `onCleanup` est appelé, le rejet du calcul abandonné n'est pas remonté.
 6. **Erreur dans la phase « effet » d'un `createEffect`** : d'après les types de Solid, elle arrête **tout** le système réactif s'il n'y a pas de frontière d'erreur. Sur un serveur partagé, c'est tous les clients. `live` n'y est pas exposé (sa phase effet ne fait que stocker l'état), mais il faut le documenter pour les effets écrits par les utilisateurs.
 7. **Lectures après `await`** : non suivies, sans erreur. Contrainte propre à Solid (et à toute bibliothèque de signaux à suivi synchrone), pas à Reactivly. Documenter l'idiome Solid 2 : une étape async par memo, enchaîner les étapes en lisant d'autres memos de façon synchrone (une valeur pas encore prête suspend le calcul, qui reprend quand elle l'est).
-8. **Session perdue à la reconnexion** : l'état vit dans la connexion. Prévoir plus tard une session identifiée (jeton) qui survit aux reconnexions.
+8. ✅ **Session perdue à la reconnexion, et SSE** : `live` fonctionne en SSE avec tRPC (`httpSubscriptionLink`) et oRPC (`@orpc/client/fetch`), streaming et annulation compris. `createSessions` garde une session par identifiant, tenue par les requêtes en cours puis libérée après `ttl` : elle survit aux reconnexions et au changement de transport. Reste à documenter : le cookie est à la charge du consommateur (les exemples en donnent une version minimale), et la sécurité de l'identifiant (aléatoire, `HttpOnly`, rotation à la connexion) aussi.
 9. **Autorisation** : hors périmètre de Reactivly, laissée au middleware du transport. À montrer dans les exemples.

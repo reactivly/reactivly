@@ -1,16 +1,33 @@
 // End-to-end check against a running server: two clients, global vs session state, Postgres, file.
+// Usage: tsx test/e2e.ts [ws|sse]. A third client reuses the first cookie, over the other transport.
 import { createORPCClient } from "@orpc/client";
-import { RPCLink } from "@orpc/client/websocket";
+import { RPCLink as FetchLink } from "@orpc/client/fetch";
+import { RPCLink as WebSocketLink } from "@orpc/client/websocket";
 import type { RouterClient } from "@orpc/server";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { LiveState } from "reactivly";
+import WS from "ws";
 import type { AppRouter } from "../server/router.ts";
 
+type Transport = "ws" | "sse";
+const transport: Transport = process.argv[2] === "sse" ? "sse" : "ws";
+const other: Transport = transport === "ws" ? "sse" : "ws";
+console.log(`transport: ${transport}`);
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const connect = () => {
-  const websocket = new WebSocket("ws://localhost:2023");
-  return { websocket, client: createORPCClient<RouterClient<AppRouter>>(new RPCLink({ websocket })) };
+/** A client that keeps its session cookie, like a browser. */
+const connect = async (via: Transport, cookie?: string) => {
+  if (!cookie) {
+    const res = await fetch("http://localhost:2023/"); // any request: the server answers with Set-Cookie
+    cookie = res.headers.get("set-cookie")!.split(";")[0]!;
+  }
+  const headers = { cookie };
+  const link =
+    via === "ws"
+      ? new WebSocketLink({ websocket: new WS("ws://localhost:2023", { headers }) as unknown as WebSocket })
+      : new FetchLink({ url: "http://localhost:2023/rpc", headers });
+  return { cookie, client: createORPCClient<RouterClient<AppRouter>>(link) };
 };
 function watch<T>(start: () => Promise<AsyncIterable<LiveState<T>> & { return?: () => unknown }>) {
   const states: LiveState<T>[] = [];
@@ -33,8 +50,9 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
   console.log(`${ok ? "✓" : "✗"} ${name}`, ok ? "" : JSON.stringify(detail));
 };
 
-const a = connect();
-const b = connect();
+const a = await connect(transport);
+const b = await connect(transport);
+check("each client gets its own session cookie", a.cookie !== b.cookie, [a.cookie, b.cookie]);
 await sleep(300);
 
 const counterA = watch<number>(() => a.client.counter());
@@ -88,8 +106,14 @@ check("file change is pushed", fileA.value() === original + "!", fileA.last());
 await writeFile(file, original);
 await sleep(300);
 
-for (const s of [counterA, counterB, userA, userB, postsA, postsB, countA, fileA]) await s.stop();
-a.websocket.close();
-b.websocket.close();
+// "Reload" over the other transport: drop every stream of A, come back with the same cookie.
+for (const s of [counterA, userA, postsA, countA, fileA]) await s.stop();
+await sleep(300);
+const a2 = await connect(other, a.cookie);
+const userA2 = watch<string | null>(() => a2.client.user());
+await sleep(500);
+check(`the session survives a reload over ${other} (same cookie)`, userA2.value() === "alice", userA2.last());
+
+for (const s of [userA2, counterB, userB, postsB]) await s.stop();
 console.log(failures ? `${failures} failure(s)` : "all good");
 process.exit(failures ? 1 : 0);

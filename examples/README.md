@@ -1,14 +1,26 @@
 # Reactivly examples
 
-The same server state, served by two transports:
+The same server state, served by two RPC libraries, each over **WebSocket and SSE**:
 
 | Folder | Content |
 |---|---|
-| [`shared`](shared) | The state, written with Solid primitives only: a global counter, a watched file, a Postgres table, and a per-connection session (user, filtered posts). Also a throwaway Postgres for development. |
-| [`trpc`](trpc) | tRPC v11 subscriptions over WebSocket + React (`@trpc/tanstack-react-query`). |
-| [`orpc`](orpc) | oRPC streaming handlers over WebSocket + React (`@orpc/tanstack-query`, `experimental_liveOptions`). |
+| [`shared`](shared) | The state, written with Solid primitives only: a global counter, a watched file, a Postgres table, and a per-client session (user, filtered posts) kept by `createSessions`. Also a throwaway Postgres for development, and the session-cookie helpers. |
+| [`trpc`](trpc) | tRPC v11 + React (`@trpc/tanstack-react-query`). WebSocket (`wsLink`) or SSE (`httpSubscriptionLink`, mutations over `httpBatchLink`). |
+| [`orpc`](orpc) | oRPC + React (`@orpc/tanstack-query`, `experimental_liveOptions`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`). |
 
-The routers only differ by their transport API: every live procedure is `yield* live(…, { signal })`.
+The routers only differ by their RPC library's API: every live procedure is `yield* live(…, { signal })`.
+Each server listens on one port for both transports; the page picks one with `?transport=ws` (default) or
+`?transport=sse`, and links to the other.
+
+## Sessions
+
+The session is found by a cookie (`reactivly_sid`), not by the connection: over SSE every subscription and every
+mutation is a separate HTTP request, and over WebSocket a client may reconnect. `createSessions` keeps one Solid
+root per cookie, holds it while a request (or a socket) uses it, and disposes it 30 s after the last one ends.
+So the session user survives a reload, a reconnection and a change of transport; a private window gets another one.
+
+The cookie is set by the first HTTP response, or by the WebSocket upgrade response (`sessionCookieOnUpgrade`).
+The pages reach the servers through Vite's proxy (`/trpc`, `/rpc`), so the cookie is same-origin.
 
 ## Run
 
@@ -20,21 +32,30 @@ From the repository root:
 
 ```bash
 pnpm install
-pnpm example:trpc   # http://localhost:3000 (WebSocket on 2022)
-pnpm example:orpc   # http://localhost:3001 (WebSocket on 2023)
+pnpm example:trpc   # http://localhost:3000 (server on 2022)
+pnpm example:orpc   # http://localhost:3001 (server on 2023)
 ```
 
 Each command builds `reactivly`, then starts the database, the server and Vite. Run one at a time (they share the database port).
 
-Open the page in two tabs: the counter, the file and the posts table are shared; the user and the
-min-length filter belong to each tab's connection. Edit `examples/shared/data.txt` to see it pushed.
+The counter, the file and the posts table are shared by every client; the user and the min-length filter
+belong to the session. Edit `examples/shared/data.txt` to see it pushed.
 
 ## End-to-end checks
 
-With the database and the example's server running:
+With the database and the example's server running, over either transport (the last check reloads over the other one):
 
 ```bash
-pnpm --filter @examples/trpc test:e2e
-pnpm --filter @examples/orpc test:e2e
-pnpm --filter @examples/orpc test:cancellation   # self-contained: oRPC aborts `signal` on stop and on disconnect
+pnpm --filter @examples/trpc test:e2e ws
+pnpm --filter @examples/trpc test:e2e sse
+pnpm --filter @examples/orpc test:e2e ws
+pnpm --filter @examples/orpc test:e2e sse
+```
+
+Self-contained, no database or server needed:
+
+```bash
+pnpm --filter @examples/trpc test:sse            # tRPC SSE: streaming, and `signal` aborts on unsubscribe
+pnpm --filter @examples/orpc test:sse            # oRPC SSE: same
+pnpm --filter @examples/orpc test:cancellation   # oRPC WebSocket: `signal` aborts on stop and on disconnect
 ```

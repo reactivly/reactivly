@@ -9,7 +9,7 @@ watching a value that depends on it receives the new value. You never write inva
 
 ![instant updates](reactivly.gif "Reactivly")
 
-- **No new transport.** You keep your tRPC or oRPC setup; a live procedure is `yield* live(fn, { signal })`.
+- **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `yield* live(fn, { signal })`.
 - **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.
 - **Global or per connection, by where you declare it.** Module level is shared by every client; inside a connection's `createRoot` it belongs to that client.
 - **External sources.** Postgres tables (LISTEN/NOTIFY) and files, only watched while someone reads them.
@@ -111,6 +111,30 @@ wss.on("connection", (ws) => {
 });
 ```
 
+#### Over SSE, or across reconnections
+
+Over SSE (tRPC `httpSubscriptionLink`, oRPC `@orpc/client/fetch`) `live` works the same, but every subscription
+and every mutation is its own HTTP request: the session cannot live in a connection. Identify the client (a cookie,
+a token) and let `createSessions` keep its root:
+
+```ts
+import { createSessions } from "reactivly";
+
+const sessions = createSessions(() => createSession(), { ttl: 30_000 });
+
+// tRPC (standalone HTTP adapter; the same function also works for the WebSocket adapter)
+export function createContext({ req, res }: CreateHTTPContextOptions) {
+  const id = readSessionCookie(req, res);   // your cookie or token logic
+  const signal = new AbortController();
+  res.once("close", () => signal.abort());
+  return { session: sessions.hold(id, signal.signal) };
+}
+```
+
+A session lives while a request holds it (a subscription, for the whole stream), then `ttl` more. Over WebSocket,
+the same registry gives back the session after a reconnection. The [examples](examples) serve both transports with
+one cookie session.
+
 ### 3. Consume it
 
 Each live procedure emits a `LiveState`:
@@ -137,6 +161,16 @@ Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
 states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+
+### `createSessions(create, options?)` — `reactivly`
+
+A registry of sessions keyed by an id, for clients that make several requests or reconnect.
+`create(id)` returns anything with a `dispose()`, typically a `createRoot` result.
+
+- `hold(id, signal)`: the session for `id`, created on first use, kept alive until `signal` aborts.
+- `get(id)`: the session, without holding it (starts or resets its idle delay).
+- `delete(id)`: disposes it now (e.g. on logout); `clear()`: disposes all; `size`.
+- `options.ttl`: how long a session nobody holds stays alive, in ms (default 60 000).
 
 ### `createPgListener(config)` — `reactivly/pg`
 
@@ -166,6 +200,7 @@ Everything else is plain Solid:
 | Global state | `createSignal` / `createStore` at module level |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
+| Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |
 | Async derived value | `createMemo(async () => …)` |
 | List from a database | `createProjection(fn, [], { key: "id" })` |
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
@@ -193,7 +228,7 @@ One package, split into sub-paths. You only load what you import:
 
 ## Examples
 
-[`examples/`](examples) serves the same Solid state over tRPC and oRPC, with React clients and an embedded Postgres
+[`examples/`](examples) serves the same Solid state over tRPC and oRPC, each over WebSocket and SSE, with React clients and an embedded Postgres
 (no Docker needed):
 
 ```bash

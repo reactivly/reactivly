@@ -7,7 +7,8 @@
     "dev:server": "tsx watch server/index.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e": "tsx test/e2e.ts",
-    "test:cancellation": "tsx test/cancellation.ts"
+    "test:cancellation": "tsx test/cancellation.ts",
+    "test:sse": "tsx test/sse.ts"
   },
   "dependencies": {
     "@examples/shared": "workspace:*",

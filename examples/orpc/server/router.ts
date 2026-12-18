@@ -11,7 +11,7 @@ import {
 import { live } from "reactivly";
 import { z } from "zod";
 
-/** Per-connection context, built in server/index.ts (oRPC computes context per call). */
+/** The client's session (found by cookie), put in the context by server/index.ts for both transports. */
 const base = os.$context<{ session: Session }>();
 
 export const router = {

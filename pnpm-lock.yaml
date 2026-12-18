@@ -102,6 +102,9 @@ importers:
       reactivly:
         specifier: workspace:*
         version: link:../../packages/reactivly
+      ws:
+        specifier: ^8.23.3
+        version: 8.23.3
     devDependencies:
       '@types/node':
         specifier: ^24.3.0
@@ -109,6 +112,9 @@ importers:
       '@types/pg':
         specifier: ^8.11.0
         version: 8.15.5
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       embedded-postgres:
         specifier: 19.0.0-beta.20
         version: 19.0.0-beta.20
@@ -173,6 +179,9 @@ importers:
       concurrently:
         specifier: ^10.1.0
         version: 10.1.0
+      eventsource:
+        specifier: ^4
+        version: 4.1.1
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
@@ -2694,6 +2703,18 @@ packages:
   /esutils@2.0.3:
     resolution: {integrity: sha512-kVscqXk4OCp68SZ0dkgEKVi6/8ij300KBWTJq32P/dYeWTSwK41WyTxalN1eRmA5Z9UU/LX9D7FWSmV9SAYx6g==}
     engines: {node: '>=0.10.0'}
+    dev: true
+
+  /eventsource-parser@3.1.1:
+    resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
+    engines: {node: '>=18.0.0'}
+    dev: true
+
+  /eventsource@4.1.1:
+    resolution: {integrity: sha512-D6bTRWh6KahHTK/m4WnjPQyEinNPf9eFLEZSEoj7d6fTibspnAVYfzHvirL7u/aoX5d9YYfIkBVAhmigUELk9w==}
+    engines: {node: '>=20.0.0'}
+    dependencies:
+      eventsource-parser: 3.1.1
     dev: true
 
   /exit-hook@5.1.0:
