@@ -6,7 +6,7 @@
     "build": "pnpm --filter reactivly build",
     "test": "pnpm --filter reactivly test",
     "lint": "eslint .",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm build && pnpm -r typecheck",
     "check:package": "pnpm --filter reactivly build && node scripts/check-package.mjs",
     "changeset": "changeset",
     "example:trpc": "pnpm build && pnpm --filter @examples/trpc dev",
