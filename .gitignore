@@ -136,3 +136,6 @@ dist
 .pnp.*
 # Embedded Postgres data of the examples
 .pgdata
+
+# Copied from the root README at pack time
+packages/reactivly/README.md

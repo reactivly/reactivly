@@ -175,7 +175,7 @@ Commande locale : `pnpm check:package`.
 4. ✅ **Adaptateurs** : `reactivly/pg` (client simulé) et `reactivly/fs` (vrais fichiers).
 5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, deux transports, client React). Tests de bout en bout (13 vérifications par transport) et test d'annulation oRPC. Voir `examples/README.md`.
 6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
-7. **Publication** : README réécrit autour des motifs Solid, build réactivé dans `release.yml`, changesets.
+7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ build et contrôles dans `release.yml`. Reste : premier changeset et publication.
 
 ### Plus tard (non prioritaire)
 

@@ -1,484 +1,218 @@
 # Reactivly
 
-> ⚡ Build type-safe **live APIs** over WebSockets, powered by declarative reactive queries.
+> ⚡ Live queries for **tRPC** and **oRPC**, written with **Solid 2 signals**.
 
-Reactivly lets you declare **queries** and **mutations** that automatically update when underlying data changes. Instead of wiring cache and invalidation logic manually, you just declare your dependencies (via notifiers) — and Reactivly re-runs the query when needed.
+Declare your server state with the primitives of [`@solidjs/signals`](https://www.npmjs.com/package/@solidjs/signals)
+(the reactive core of Solid 2): signals, memos, async memos, projections. Reactivly turns any reactive read into a
+stream your transport already knows how to send. When a signal, a database table or a file changes, every client
+watching a value that depends on it receives the new value. You never write invalidation code.
 
 ![instant updates](reactivly.gif "Reactivly")
 
-## ✨ Features
+- **No new transport.** You keep your tRPC or oRPC setup; a live procedure is `yield* live(fn, { signal })`.
+- **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.
+- **Global or per connection, by where you declare it.** Module level is shared by every client; inside a connection's `createRoot` it belongs to that client.
+- **External sources.** Postgres tables (LISTEN/NOTIFY) and files, only watched while someone reads them.
+- **Type-safe end to end**, through your transport's own inference.
 
-* 🔄 **Live queries** — clients subscribe once, always get fresh data.
-* 🚀 **Reactive notifiers** — tie queries to DB tables, files, or custom sources.
-* 👤 **Session & global state** — managed automatically across WebSocket connections.
-* 🧾 **Type-safe** — Zod + TypeScript inference across server and client.
-* 🔌 **Extensible** — easily add your own notifiers.
-
-
-## 🚀 Getting Started
+## Install
 
 ```bash
-npm install @reactivly/server
+npm install reactivly @solidjs/signals
+npm install pg   # only for reactivly/pg
 ```
 
-Create a WebSocket server:
+ESM only, Node 22 or later.
+
+## Quick start
+
+### 1. Declare the state with Solid
 
 ```ts
-import { createReactiveWSServer, query, mutation } from "@reactivly/server";
+// state.ts
+import { createMemo, createProjection, createRoot, createSignal, onCleanup } from "@solidjs/signals";
+import { createPgListener } from "reactivly/pg";
+import { db, items } from "./db"; // your Drizzle setup
 
-const { actions: endpoints } = createReactiveWSServer(() => {
-  return {}
-}, 3001);
+// Module level: global, shared by every client
+export const [counter, setCounter] = createSignal(0);
 
-export type Endpoints = typeof endpoints; // Make Endpoints types available
-```
+const listener = createPgListener({ connectionString: process.env.DATABASE_URL! });
+const items$ = listener.table(items); // the Drizzle table; reading it re-runs the reader on every change
 
-# 📖 Concepts
+// Computed once for all clients, only while someone reads it
+export const itemCount = createMemo(async () => {
+  const table = items$();
+  const [row] = await db.select({ n: count() }).from(table);
+  return row.n;
+}, { lazy: true });
 
-## 1. Queries
+// One root per connection
+export const createSession = () =>
+  createRoot((dispose) => {
+    const [minLength, setMinLength] = createSignal(0);
 
-A **query** is a function the client can subscribe to.
-It declares its input (with Zod), runs code, and returns a result.
+    const posts = createProjection(async () => {
+      const min = minLength();                // tracked reads first, before any await
+      const table = items$();
+      return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
+    }, [], { key: "id" });                    // unchanged rows keep their identity
 
-* Always executed fresh on new subscription.
-* Automatically re-run when one of their notifiers fires.
-
-
-```ts
-import { query } from "@reactivly/server";
-import z from "zod";
-
-const { actions: endpoints } = createReactiveWSServer(() => {
-  return {
-    itemsList: query(z.void(), async () => [
-        { id: 1, name: "First" },
-        { id: 2, name: "Second" },
-    ]),
-  }
-}, 3001);
-```
-
-* **Input** is validated with `zod`.
-* **Result** is pushed live to clients whenever the query re-runs.
-
-## 2. Mutations
-
-A **mutation** is a one-off operation.
-Unlike queries, it does **not** re-run or stream results.
-
-```ts
-import { mutation } from "@reactivly/server";
-import z from "zod";
-
-const { actions: endpoints } = createReactiveWSServer(() => {
-  return {
-    addItem: mutation(
-      z.object({ name: z.string() }),
-      async ({ name }) => {
-        console.log("Inserting:", name);
-        // Example DB insert…
-        return { success: true };
-      }
-    ),
-  }
-}, 3001);
-```
-
-## 3. Stores
-
-Stores hold state on the server that queries and mutations can access.
-
-### Global Store
-
-Shared between all connections.
-
-```ts
-import { globalStore } from "@reactivly/server";
-
-const { actions: endpoints } = createReactiveWSServer(() => {
-  const counter = globalStore(0);
-
-  return {
-    incrementCounter: mutation(
-      z.object({ step: z.number().optional() }),
-      ({ step = 1 }) => counter.mutate(n => n + step)
-    ),
-    currentCount: query(z.void(), () => counter.get()),
-  }
-}, 3001);
-```
-
-### Session Store
-
-Isolated per WebSocket connection.
-
-```ts
-import { sessionStore, query, mutation } from "@reactivly/server";
-
-interface User { username: string }
-
-const { actions: endpoints } = createReactiveWSServer(() => {
-  const sessionUser = sessionStore<User | null>(null);
-
-  return {
-    login: mutation(
-      z.object({ username: z.string() }),
-      ({ username }) => sessionUser.set({ username })
-    ),
-    me: query(z.void(), () => sessionUser.get()),
-  }
-}, 3001);
-```
-
-## 4. Notifiers
-
-Notifiers tie queries to **external data sources**.
-When the source changes, queries that depend on it re-run.
-
-> You can build your own by implementing the notifier contract.
-
-### Postgres + Drizzle
-
-```bash
-npm install @@reactivly/server-pg-drizzle
-```
-
-```ts
-import { createPgNotifier } from "@reactivly/server-pg-drizzle";
-import { db } from "./db/client";
-import { items } from "./db/schema";
-import { asc } from "drizzle-orm";
-
-const { actions: endpoints } = createReactiveWSServer(() => {
-  const pgNotifier = createPgNotifier({ 
-    connectionString: process.env.DATABASE_URL! 
+    return { minLength, setMinLength, posts, dispose };
   });
-
-  return {
-    itemsList: query(z.void(), async () => {
-      const items$ = pgNotifier.proxy(items);
-      return db.select().from(items$).orderBy(asc(items.id));
-    }),
-  }
-}, 3001);
 ```
 
-### Filesystem
+### 2. Serve it
 
-```bash
-npm install @reactivly/server-fs
-```
+With **tRPC v11** (WebSocket):
 
 ```ts
-import { createFsNotifier } from "@reactivly/server-fs";
-import fs from "fs/promises";
+import { initTRPC } from "@trpc/server";
+import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
+import { live } from "reactivly";
 
-const { actions: endpoints } = createReactiveWSServer(() => {
-  const fsNotifier = createFsNotifier();
+export function createContext({ res }: CreateWSSContextFnOptions) {
+  const session = createSession();          // createContext runs once per connection
+  res.once("close", session.dispose);
+  return { session };
+}
+const t = initTRPC.context<typeof createContext>().create();
 
-  return {
-    fileContent: query(z.void(), async () => {
-      try {
-        return await fs.readFile(fsNotifier.proxy("./data.txt"), "utf-8");
-      } catch {
-        return null;
-      }
-    }),
-  }
-}, 3001);
-```
-
-## 5. Derived Notifiers
-
-You can combine multiple notifiers into one.
-
-## 6. Start a Fastify server (optional HTTP bridge)
-
-```bash
-npm install @reactivly/server-fastify
-```
-
-```ts
-import { createFastifyServer } from "@reactivly/server-fastify";
-import { endpoints } from "./server";
-
-createFastifyServer(endpoints, { port: 3000 });
-```
-
-
-
-## 7. Client Usage
-
-
-Reactivly has multiple client SDKs depending on your frontend stack.
-
-* **Vanilla Client** – plain JS/TS, framework-agnostic.
-* **Vue Client** – tight integration with Vue 3 reactivity (`ref`, `computed`, Suspense).
-* **React Client** - tight integration with React.
-* *(Angular / Svelte / Solid clients could follow the same pattern later).*
-
-## 7.1 Vanilla Client
-
-```ts
-import { createClient } from "@reactivly/client";
-import type { Endpoints } from "@apps/server";
-
-const client = createClient<Endpoints>({ url: "ws://localhost:3001" });
-
-// Live query subscription
-client.subscribe("itemsList", {}, (items) => {
-  console.log("Items updated:", items);
-});
-
-// Run a mutation
-await client.mutate("addItem", { name: "Another item" });
-```
-
-## 7.2 Vue Client
-
-Install:
-
-```bash
-npm install @reactivly/client-vue
-```
-
-Setup:
-
-```ts
-// composables/endpointClient.ts
-import { createEndpoints } from "@reactivly/client-vue";
-import type { Endpoints } from "@apps/server";
-
-export const endpointClient = createEndpoints<Endpoints>({
-  url: "ws://localhost:3001",
+export const router = t.router({
+  counter: t.procedure.subscription(async function* ({ signal }) {
+    yield* live(counter, { signal });
+  }),
+  posts: t.procedure.subscription(async function* ({ ctx, signal }) {
+    yield* live(() => ctx.session.posts, { signal });
+  }),
+  increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
 });
 ```
 
-### Queries
-
-```vue
-<script setup lang="ts">
-import { endpointClient } from "../composables/endpointClient";
-
-const { data, isLoading } = endpointClient.query("fileWatcher");
-</script>
-
-<template>
-  <div v-if="isLoading">Loading…</div>
-  <div v-else>{{ data }}</div>
-</template>
-```
-
-### Mutations + Session Handling
-
-```vue
-<script setup lang="ts">
-import { endpointClient } from "../composables/endpointClient";
-
-const me = endpointClient.query("sessionUser");
-const login = endpointClient.mutation("login");
-const logout = endpointClient.mutation("logout");
-
-const doLogin = () => login.mutateAsync({ username: "test", password: "123" });
-</script>
-
-<template>
-  <div v-if="me.data.value">
-    <p>Logged in as: {{ me.data.value }}</p>
-    <button @click="logout.mutateAsync(undefined)">Logout</button>
-  </div>
-  <div v-else>
-    <button @click="doLogin">Login</button>
-  </div>
-</template>
-```
-
-### CRUD Example
-
-```vue
-<script setup lang="ts">
-import { ref } from "vue";
-import { endpointClient } from "../composables/endpointClient";
-
-const input = ref("");
-
-const { data, isLoading } = endpointClient.query("itemsList");
-const addItem = endpointClient.mutation("addItem");
-const deleteItem = endpointClient.mutation("deleteItem");
-</script>
-
-<template>
-  <div v-if="isLoading">Loading…</div>
-  <ul v-else>
-    <li v-for="item in data" :key="item.id">
-      {{ item.name }}
-      <button @click="deleteItem.mutate({ id: item.id })">X</button>
-    </li>
-  </ul>
-
-  <form @submit.prevent>
-    <input
-      v-model="input"
-      :style="addItem.isPending.value ? 'background-color: red' : ''"
-    />
-    <button @click="addItem.mutateAsync({ name: input }); input = ''">
-      Add item
-    </button>
-  </form>
-</template>
-```
-
-## 7.3 React Client
-
-Install:
-
-```bash
-npm install @reactivly/client-react
-```
-
-Setup your client instance:
+With **oRPC** (WebSocket), the procedures are the same; the session is created per connection and captured in the context:
 
 ```ts
-// hooks/endpointClient.ts
-import { createEndpoints } from "@reactivly/client-react";
-import type { Endpoints } from "@apps/server";
+import { os } from "@orpc/server";
+import { RPCHandler } from "@orpc/server/ws";
+import { live } from "reactivly";
 
-export const endpointClient = createEndpoints<Endpoints>({
-  url: "ws://localhost:3001",
+const base = os.$context<{ session: Session }>();
+const router = {
+  posts: base.handler(async function* ({ context, signal }) {
+    yield* live(() => context.session.posts, { signal });
+  }),
+};
+
+const handler = new RPCHandler(router);
+wss.on("connection", (ws) => {
+  const session = createSession();
+  ws.once("close", session.dispose);
+  void handler.upgrade(ws, { context: { session } });
 });
 ```
 
-### Authentication Example
+### 3. Consume it
 
-```tsx
-import { endpointClient } from "./hooks/endpointClient";
+Each live procedure emits a `LiveState`:
 
-export function Login() {
-  const me = endpointClient.query("sessionUser");
-  const login = endpointClient.mutation("login");
-  const logout = endpointClient.mutation("logout");
-
-  return (
-    <div>
-      {me.data ? (
-        <>
-          <pre>{JSON.stringify(me.data, null, 2)}</pre>
-          <button onClick={() => logout.mutateAsync()}>Logout</button>
-        </>
-      ) : (
-        <button
-          onClick={() =>
-            login.mutateAsync({ username: "test", password: "123" })
-          }
-        >
-          Login
-        </button>
-      )}
-    </div>
-  );
-}
+```ts
+type LiveState<T> =
+  | { status: "loading" }                                  // nothing ready yet
+  | { status: "ready"; value: T; refreshing: boolean }     // refreshing: a recompute is in flight
+  | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
 ```
 
-### Queries + Mutations
+Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
+`experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
 
-```tsx
-import { endpointClient } from "./hooks/endpointClient";
+## API
 
-export function App() {
-  const { data, isLoading } = endpointClient.query("itemsList");
-  const deleteItem = endpointClient.mutation("deleteItem");
+### `live(fn, options?)` — `reactivly`
 
-  if (isLoading) return <div>Loading...</div>;
+Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
-  return (
-    <ul>
-      {data?.map((item) => (
-        <li key={item.id}>
-          {item.name}{" "}
-          <button onClick={() => deleteItem.mutate({ id: item.id })}>X</button>
-        </li>
-      ))}
-    </ul>
-  );
-}
+- `fn`: any Solid read — an accessor (`counter`), a memo, or a function returning a store or projection (`() => posts`). Stores are read deeply and sent as snapshots.
+- `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
+- `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
+
+A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
+states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+
+### `createPgListener(config)` — `reactivly/pg`
+
+One dedicated connection, shared by every channel. A channel is `LISTEN`ed only while something reads it.
+
+```ts
+const listener = createPgListener({ connectionString });  // or { client } with your own pg.Client (not a pooled one)
+const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
+const raw$ = listener.channel("jobs");  // Accessor<number>: counts notifications on any channel
+await listener.close();
 ```
 
-### Add Item Form
+The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
+in a migration. `channelFor(table)` gives the channel name.
 
-```tsx
-import { useRef } from "react";
-import { endpointClient } from "./hooks/endpointClient";
+### `watchFile(path, options?)` — `reactivly/fs`
 
-export function AddItem() {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const addItem = endpointClient.mutation("addItem");
+The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by
+replacing the file are followed. Options: `encoding` (default `"utf8"`), `debounce` (default 20 ms).
 
-  return (
-    <form onSubmit={(e) => e.preventDefault()}>
-      <input
-        ref={inputRef}
-        disabled={addItem.isPending}
-        style={{ backgroundColor: addItem.isPending ? "red" : "unset" }}
-      />
-      <button
-        onClick={async () => {
-          if (!inputRef.current?.value) return;
-          await addItem.mutateAsync({ name: inputRef.current.value });
-          inputRef.current.value = "";
-        }}
-      >
-        Add Item
-      </button>
-    </form>
-  );
-}
+## Patterns
+
+Everything else is plain Solid:
+
+| Need | Pattern |
+|---|---|
+| Global state | `createSignal` / `createStore` at module level |
+| Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
+| Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
+| Async derived value | `createMemo(async () => …)` |
+| List from a database | `createProjection(fn, [], { key: "id" })` |
+| Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
+| Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
+| Debounce | `await setTimeout(ms, undefined, { signal: ctrl.signal })` (`node:timers/promises`) at the start of the async compute |
+| Manual invalidation | `refresh(posts)` in a mutation |
+| Read an async value once | `await resolve(() => itemCount())` |
+
+### Two rules from Solid
+
+1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works.
+2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
+
+## Package layout
+
+One package, split into sub-paths. You only load what you import:
+
+| Import | Needs |
+|---|---|
+| `reactivly` | `@solidjs/signals` |
+| `reactivly/pg` | `pg` |
+| `reactivly/fs` | — |
+
+`pg` is an optional peer dependency. The entry `reactivly` never imports a sub-path, and sub-paths never import each other.
+
+## Examples
+
+[`examples/`](examples) serves the same Solid state over tRPC and oRPC, with React clients and an embedded Postgres
+(no Docker needed):
+
+```bash
+pnpm install
+pnpm example:trpc   # http://localhost:3000
+pnpm example:orpc   # http://localhost:3001
 ```
 
-### Parameterized Query
+## Development
 
-```tsx
-import { endpointClient } from "./hooks/endpointClient";
-
-export function OrdersByItem() {
-  const { data } = endpointClient.query("ordersByItem", { filter: "all" });
-
-  return <pre>{JSON.stringify(data, null, 2)}</pre>;
-}
+```bash
+pnpm lint
+pnpm typecheck       # builds reactivly, then typechecks every package
+pnpm test            # Solid contract tests, live, pg and fs
+pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 
-### File Watcher Example
+The design notes, milestones and open points are in [PLAN.md](PLAN.md).
 
-```tsx
-import { endpointClient } from "./hooks/endpointClient";
+## License
 
-export function FileWatcher() {
-  const { data } = endpointClient.query("fileWatcher");
-
-  return <pre>{data}</pre>;
-}
-```
-
-
-## Why This Matters
-
-* **Reactive by design**: Queries tied to sources always stay fresh.
-* **Type-safe end-to-end**: Zod inputs + drizzle schemas ensure correctness.
-* **No invalidation headaches**: The database itself drives reactivity.
-
-Instead of juggling WebSocket subscriptions manually, you declare your sources once and the system handles the rest.
-
----
-
-✅ With this setup, you get a **real-time, type-safe data layer** with minimal boilerplate. Perfect for dashboards, collaborative tools, or anything that needs instant updates.
-
-
-## Remarks
-
-What this should not be used for:
-- instant messages: all the db query is ran again everytime, for instant messages, send them right away to the other clients, or find a way to request olnly the new message (or send it in the listen/notify)
-
-
-## todo
-
-server:
-- debounce
+ISC

@@ -27,7 +27,8 @@
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "lint": "eslint src test"
+    "lint": "eslint src test",
+    "prepack": "node -e \"require('fs').copyFileSync('../../README.md','README.md')\""
   },
   "peerDependencies": {
     "@solidjs/signals": "^2.0.5",
@@ -47,5 +48,20 @@
     "vitest": "^3.2.0",
     "@arethetypeswrong/cli": "^0.18.0",
     "publint": "^0.3.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reactivly/reactivly.git",
+    "directory": "packages/reactivly"
+  },
+  "keywords": [
+    "live queries",
+    "signals",
+    "solid",
+    "trpc",
+    "orpc",
+    "websocket",
+    "postgres",
+    "reactive"
+  ]
 }
