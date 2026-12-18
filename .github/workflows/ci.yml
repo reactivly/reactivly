@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  # Every branch (pull requests from this repo are covered by their branch push)
   push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
