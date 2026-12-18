@@ -7,7 +7,7 @@ Declare your server state with the primitives of [`@solidjs/signals`](https://ww
 stream your transport already knows how to send. When a signal, a database table or a file changes, every client
 watching a value that depends on it receives the new value. You never write invalidation code.
 
-![instant updates](reactivly.gif "Reactivly")
+![instant updates](https://raw.githubusercontent.com/reactivly/reactivly/main/reactivly.gif "Reactivly")
 
 - **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `yield* live(fn, { signal })`.
 - **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.

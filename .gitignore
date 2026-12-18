@@ -137,5 +137,6 @@ dist
 # Embedded Postgres data of the examples
 .pgdata
 
-# Copied from the root README at pack time
+# Copied from the root at pack time
 packages/reactivly/README.md
+packages/reactivly/LICENSE
