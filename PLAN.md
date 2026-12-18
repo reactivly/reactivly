@@ -1,0 +1,194 @@
+# Reactivly — plan global
+
+> Requêtes live côté serveur, définies directement avec les primitives de
+> Solid 2 et servies par le transport de ton choix (tRPC v11 ou oRPC).
+> Reactivly ne fournit que ce que Solid et le transport ne font pas déjà.
+
+## 1. Principes
+
+| Sujet | Décision |
+|---|---|
+| Moteur réactif | `@solidjs/signals`, **utilisé tel quel** par les utilisateurs. Pas de `signal`, `derived` ou `source` maison |
+| Ce qu'on ajoute | Seulement ce qui est nécessaire, ou qui apporte un gain net en DX : le pont `live`, les adaptateurs de sources externes, les hooks client |
+| Transport | Aucun lien avec tRPC ni oRPC. Les utilisateurs configurent leur transport eux-mêmes |
+| Format commun | `AsyncGenerator` + `AbortSignal`, accepté par les subscriptions tRPC v11 et les handlers oRPC |
+| Portée (global / session) | **Lexicale** : une primitive créée au niveau du module est globale ; une primitive créée dans le `createRoot` d'une connexion est propre à cette connexion. Pas d'`AsyncLocalStorage`, pas de contexte Solid implicite |
+| Dépendance Solid | `@solidjs/signals` en **peerDependency** : une seule instance du runtime, sinon le suivi des dépendances se casse entre paquets |
+| Couplage | On assume le couplage à Solid 2. Pas d'enveloppe pour pouvoir changer de moteur |
+| Mutations | Rien à fournir : mutations tRPC/oRPC classiques qui appellent les setters Solid |
+| Ce qu'on abandonne | Le serveur WS et le client maison de `main`, `defineEndpoint`, `queries.ts`, `mutations.ts`, l'ancien `server-pg`, RxJS |
+| Ce qu'on garde de `main` | Le monorepo pnpm (pour les exemples), changesets, le workflow de release. Turbo est supprimé |
+| Publication | **Un seul paquet `reactivly`**, découpé en sous-chemins (`reactivly`, `reactivly/pg`, `reactivly/fs`, `reactivly/react`, `reactivly/vue`). Voir la section 6 |
+
+## 2. Ce que fournit Reactivly
+
+| Export | Pourquoi il est nécessaire |
+|---|---|
+| `live(fn, { signal })` | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort` |
+| `LiveState<T>` (type) | Format partagé entre le serveur et les hooks client |
+| `createPgListener(config)` (`reactivly/pg`) | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe |
+| `notifyTriggerSql(table)`, `channelFor(table)` (`reactivly/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration |
+| `watchFile(path)` (`reactivly/fs`) | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques |
+| Hooks React / Vue (plus tard) | Exposent `{ data, status, refreshing, error }` à partir d'un abonnement tRPC/oRPC |
+
+Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
+
+## 3. Exemple
+
+```ts
+import { createSignal, createMemo, createProjection, createRoot, onCleanup } from "@solidjs/signals";
+import { setTimeout as sleep } from "node:timers/promises";
+import { live } from "reactivly";
+import { createPgListener } from "reactivly/pg";
+
+// niveau module : global, partagé par tous les clients
+export const [counter, setCounter] = createSignal(0);
+const listener = createPgListener({ connectionString: process.env.DATABASE_URL! });
+const items$ = listener.table(items);                  // items$() renvoie la table et suit les NOTIFY
+
+// par connexion : une racine Solid, libérée à la fermeture
+export const createSession = () =>
+  createRoot((dispose) => {
+    const [minLength, setMinLength] = createSignal(0);
+
+    const posts = createProjection(async () => {
+      const min = minLength();                         // lectures suivies : AVANT le premier await
+      const table = items$();
+      const ctrl = new AbortController();              // annulation si le calcul est remplacé
+      onCleanup(() => ctrl.abort());
+      await sleep(200, undefined, { signal: ctrl.signal });   // debounce
+      return db.select().from(table).where(sql`LENGTH(${table.name}) >= ${min}`);
+    }, [], { key: "id" });
+
+    return { minLength, setMinLength, posts, dispose };
+  });
+
+// tRPC (oRPC : même corps dans os.handler(async function* …))
+posts: t.procedure.subscription(async function* ({ ctx, signal }) {
+  yield* live(() => ctx.session.posts, { signal });
+}),
+counter: t.procedure.subscription(async function* ({ signal }) {
+  yield* live(counter, { signal });
+}),
+```
+
+### Motifs documentés (sans helper)
+
+| Besoin | Motif |
+|---|---|
+| État global | `createSignal` / `createStore` au niveau du module |
+| Dérivé global partagé | `createMemo(fn, { lazy: true })` : calculé au premier observateur, libéré au dernier |
+| État de session | `createRoot((dispose) => ({ …, dispose }))` ; appeler `dispose()` à la fermeture de la connexion |
+| Dérivé async | `createMemo(async () => …)` ; lire les signaux avant le premier `await` |
+| Liste avec patches | `createProjection(fn, [], { key: "id" })` |
+| Annulation | `AbortController` + `onCleanup(() => ctrl.abort())` |
+| Debounce | `await sleep(ms, undefined, { signal })` en tête du calcul async |
+| Invalidation manuelle | `refresh(posts)` dans une mutation |
+| Lecture ponctuelle async | `await resolve(() => posts())` dans une mutation |
+
+### Mise en place de la session dans le transport
+
+- **tRPC** : appeler `createSession()` dans `createContext`, qui est exécuté une fois par connexion WebSocket.
+- **oRPC** : le contexte est recalculé à chaque appel. Créer la session dans `wss.on("connection")`, la capturer dans `handler.upgrade(ws, { context: () => ({ session }) })` et appeler `session.dispose()` sur `close`.
+
+## 4. Primitives Solid 2 utilisées
+
+| Primitive | Utilisée par | Rôle |
+|---|---|---|
+| `createSignal`, `createStore` | utilisateur | État global ou de session |
+| `createMemo` (`lazy`) | utilisateur | Dérivés scalaires, sync ou async ; partage entre clients |
+| `createProjection` + `reconcile` | utilisateur | Listes avec `key` : identité conservée → patches |
+| `from` (+ `unobserved`) | adaptateurs | Sources externes démarrées et arrêtées à la demande |
+| `onCleanup` | utilisateur, `live` | Annulation, nettoyage |
+| `refresh`, `resolve` | utilisateur | Invalidation, lecture ponctuelle |
+| `createRoot` | utilisateur, `live` | Sessions, cycle de vie d'un abonnement |
+| `createEffect` | `live` | Publication vers l'`AsyncGenerator` |
+| `createLoadingBoundary` | `live` | État `loading` (créée une seule fois, à l'intérieur de la frontière d'erreur) |
+| `createErrorBoundary` | `live` | État `error` ; la reprise est automatique au prochain changement de dépendance |
+| `isPending` | `live` | `refreshing` |
+| `deep` + `snapshot` | `live` | Suivi complet et sérialisation des stores et projections |
+| `flush` | tests | Appliquer les écritures immédiatement |
+
+Non utilisés côté serveur : `action`, `createOptimistic` (réservés à un futur client Solid), `createContext` (portée implicite écartée).
+
+## 5. Protocole émis par `live`
+
+```ts
+type LiveState<T> =
+  | { status: "loading" }
+  | { status: "ready"; value: T; refreshing: boolean }
+  | { status: "error"; error: LiveError; value?: T };   // value = dernière valeur valide
+
+interface LiveError { message: string }                 // par défaut ; option formatError pour changer
+```
+
+Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés.
+
+À terme, pour les projections avec `key`, `value` peut être remplacé par un patch (`added` / `updated` / `removed`). Le calcul est peu coûteux : `reconcile` conserve la référence des lignes inchangées, donc une comparaison de références suffit.
+
+## 6. Structure et publication
+
+```
+packages/reactivly/   ← seul paquet publié
+examples/shared/      ← l'état (Solid), partagé par les deux exemples
+examples/trpc/        ← utilisent reactivly via workspace:*
+examples/orpc/
+```
+
+| Sous-chemin | Contenu | Peers nécessaires |
+|---|---|---|
+| `reactivly` | `live`, `LiveState` | `@solidjs/signals` |
+| `reactivly/pg` | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
+| `reactivly/fs` | `watchFile` | — |
+| `reactivly/react` (plus tard) | Hook `LiveState` | `react` |
+| `reactivly/vue` (plus tard) | Composable `LiveState` | `vue` |
+
+Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées optionnelles dans `peerDependenciesMeta`.
+
+### Règles d'isolation
+
+Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ces règles :
+
+1. **Pas de barrel** : l'entrée `reactivly` ne réexporte aucun autre sous-chemin.
+2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, `react` et `vue` n'importent du cœur que des types, pour ne rien embarquer de Node dans le navigateur.
+3. **`"sideEffects": false`** dans le `package.json`.
+4. **Aucune dépendance Node** (`node:*`, `pg`, `fs`…) hors de `pg` et `fs`.
+
+### Contrôles automatiques (en place, CI `ci.yml` et `release.yml`)
+
+| Règle | Contrôle |
+|---|---|
+| 1, 2, 4 | ESLint `@typescript-eslint/no-restricted-imports` par dossier (`eslint.config.js`) |
+| 2 (`react` / `vue`) | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent |
+| 1, 2, 4 sur le build | `scripts/check-package.mjs` suit le graphe d'imports de chaque entrée de `dist` et refuse les spécifiers interdits ; une entrée sans règle fait échouer le contrôle |
+| 3 | Même script : `"sideEffects": false` obligatoire |
+| Peers optionnelles | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `reactivly` et `reactivly/fs`, et `reactivly/pg` doit réclamer `pg` |
+| `exports`, types | `publint --strict` et `attw --profile esm-only` sur le paquet packé |
+
+Commande locale : `pnpm check:package`.
+
+## 7. Jalons
+
+1. ✅ **Mise en place** : branche `signals`, `packages/reactivly`, turbo supprimé, Vitest, contrôles d'isolation en CI.
+2. ✅ **Vérifier Solid sur Node** : `test/solid-contract.test.ts` (8 tests de contrat, à relancer à chaque mise à jour de Solid).
+3. ✅ **Pont `live`** : `test/live.test.ts` (11 tests : états, erreurs, consommateur lent, nettoyage, partage d'un memo lazy, isolation des sessions, projections).
+4. ✅ **Adaptateurs** : `reactivly/pg` (client simulé) et `reactivly/fs` (vrais fichiers).
+5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, deux transports, client React). Tests de bout en bout (13 vérifications par transport) et test d'annulation oRPC. Voir `examples/README.md`.
+6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
+7. **Publication** : README réécrit autour des motifs Solid, build réactivé dans `release.yml`, changesets.
+
+### Plus tard (non prioritaire)
+
+- **Règle de lint** : signaler toute lecture d'un accessor Solid après un `await` dans un `createMemo` / `createProjection` async. Vérifier d'abord si `eslint-plugin-solid` propose déjà une règle équivalente pour Solid 2.
+
+## 8. Points ouverts et risques
+
+1. ✅ **oRPC sur WebSocket** (1.17) : les générateurs passent par l'adaptateur `@orpc/server/ws`, et `signal` est déclenché quand le client arrête le flux comme quand il se déconnecte (`examples/orpc/test/cancellation.ts`). Côté client, arrêter un flux rejette la lecture en attente avec une `AbortError` : c'est normal, à ignorer.
+2. ✅ **Solid côté serveur** (2.0.5) : fonctionne sur Node ; primitives au niveau du module sans avertissement ; memo `lazy` arrêté après le dernier lecteur ; memo non `lazy` calculé immédiatement.
+3. ✅ **Frontières** : signatures confirmées. Piège trouvé : créer la frontière de chargement **une seule fois** (sinon elle repasse en `loading` à chaque recalcul) et ne pas lire `latest` dans le fallback d'erreur (l'état d'erreur est alors perdu). `live` garde lui-même la dernière valeur.
+4. ✅ **`createProjection` async** : on peut renvoyer la valeur ; la réconciliation par `key` garde l'identité des lignes inchangées, y compris dans `snapshot`. `isPending` sur un store demande une lecture profonde (`deep`).
+5. ✅ **Calcul remplacé** : `onCleanup` est appelé, le rejet du calcul abandonné n'est pas remonté.
+6. **Erreur dans la phase « effet » d'un `createEffect`** : d'après les types de Solid, elle arrête **tout** le système réactif s'il n'y a pas de frontière d'erreur. Sur un serveur partagé, c'est tous les clients. `live` n'y est pas exposé (sa phase effet ne fait que stocker l'état), mais il faut le documenter pour les effets écrits par les utilisateurs.
+7. **Lectures après `await`** : non suivies, sans erreur. Contrainte propre à Solid (et à toute bibliothèque de signaux à suivi synchrone), pas à Reactivly. Documenter l'idiome Solid 2 : une étape async par memo, enchaîner les étapes en lisant d'autres memos de façon synchrone (une valeur pas encore prête suspend le calcul, qui reprend quand elle l'est).
+8. **Session perdue à la reconnexion** : l'état vit dans la connexion. Prévoir plus tard une session identifiée (jeton) qui survit aux reconnexions.
+9. **Autorisation** : hors périmètre de Reactivly, laissée au middleware du transport. À montrer dans les exemples.

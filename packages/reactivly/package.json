@@ -1,0 +1,51 @@
+{
+  "name": "reactivly",
+  "version": "0.1.0",
+  "description": "Live queries over tRPC or oRPC, defined with Solid 2 signals.",
+  "license": "ISC",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./pg": {
+      "types": "./dist/pg/index.d.ts",
+      "default": "./dist/pg/index.js"
+    },
+    "./fs": {
+      "types": "./dist/fs/index.d.ts",
+      "default": "./dist/fs/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "eslint src test"
+  },
+  "peerDependencies": {
+    "@solidjs/signals": "^2.0.5",
+    "pg": "^8"
+  },
+  "peerDependenciesMeta": {
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@solidjs/signals": "^2.0.5",
+    "@types/node": "^24.3.0",
+    "@types/pg": "^8.11.0",
+    "drizzle-orm": "^0.44.0",
+    "pg": "^8.16.0",
+    "vitest": "^3.2.0",
+    "@arethetypeswrong/cli": "^0.18.0",
+    "publint": "^0.3.0"
+  }
+}

@@ -1,0 +1,52 @@
+// @ts-check
+import tseslint from "typescript-eslint";
+
+const NODE = ["node:*", "fs", "fs/*", "path", "os", "events", "stream", "net", "tls", "http", "https", "child_process"];
+
+/** Isolation rules: each sub-path only pays for what it imports. See PLAN.md §6. */
+const restrict = (patterns) => ({
+  "@typescript-eslint/no-restricted-imports": ["error", { patterns }],
+});
+
+export default tseslint.config(
+  { ignores: ["**/dist/**", "**/node_modules/**", "examples/**"] },
+  ...tseslint.configs.recommended,
+  {
+    files: ["packages/reactivly/src/**/*.ts"],
+    rules: {
+      "@typescript-eslint/consistent-type-imports": "error",
+    },
+  },
+  {
+    // Core (entry `reactivly`): no barrel to sub-paths, no Node, no optional peers.
+    files: ["packages/reactivly/src/index.ts", "packages/reactivly/src/core/**/*.ts"],
+    rules: restrict([
+      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**"], message: "The core must not import a sub-path (no barrel)." },
+      { group: NODE, message: "The core must stay runtime-agnostic: no Node built-ins." },
+      { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Optional peers belong to their own sub-path." },
+    ]),
+  },
+  {
+    files: ["packages/reactivly/src/pg/**/*.ts"],
+    rules: restrict([
+      { group: ["../fs", "../fs/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
+      { group: ["react", "vue", "drizzle-orm", "drizzle-orm/*"], message: "Not a dependency of reactivly/pg." },
+    ]),
+  },
+  {
+    files: ["packages/reactivly/src/fs/**/*.ts"],
+    rules: restrict([
+      { group: ["../pg", "../pg/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
+      { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of reactivly/fs." },
+    ]),
+  },
+  {
+    // Client sub-paths: browser code, only *types* from the core.
+    files: ["packages/reactivly/src/react/**/*.ts", "packages/reactivly/src/react/**/*.tsx", "packages/reactivly/src/vue/**/*.ts"],
+    rules: restrict([
+      { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
+      { group: ["../pg", "../pg/**", "../fs", "../fs/**"], message: "Sub-paths must not import each other." },
+      { group: [...NODE, "pg", "drizzle-orm", "drizzle-orm/*"], message: "Client code must not depend on Node or server peers." },
+    ]),
+  }
+);

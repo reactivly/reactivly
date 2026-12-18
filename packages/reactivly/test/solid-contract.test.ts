@@ -1,0 +1,228 @@
+// Contract tests: the @solidjs/signals behaviours Reactivly relies on, on Node.
+// If an upgrade of Solid breaks one of these, Reactivly's assumptions must be revisited.
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  createEffect,
+  createErrorBoundary,
+  createLoadingBoundary,
+  createMemo,
+  createProjection,
+  createRoot,
+  createSignal,
+  deep,
+  flush,
+  isPending,
+  onCleanup,
+  snapshot,
+} from "@solidjs/signals";
+import { settle, tick } from "./helpers/time.js";
+
+let warn: MockInstance;
+beforeEach(() => {
+  warn = vi.spyOn(console, "warn");
+});
+afterEach(() => {
+  warn.mockRestore();
+});
+
+describe("Solid 2 contract", () => {
+  it("module-level signals and memos work outside any root, without warnings", () => {
+    const [count, setCount] = createSignal(1);
+    const double = createMemo(() => count() * 2);
+    expect(double()).toBe(2);
+    setCount(2);
+    flush();
+    expect(double()).toBe(4);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("lazy memo: computed on first observer, stops after the last one leaves", async () => {
+    const [count, setCount] = createSignal(1);
+    let runs = 0;
+    const lazy = createMemo(() => (runs++, count()), { lazy: true });
+    expect(runs).toBe(0);
+
+    const seen: number[] = [];
+    const dispose = createRoot((dispose) => {
+      createEffect(lazy, (v) => void seen.push(v));
+      return dispose;
+    });
+    await settle();
+    setCount(2);
+    await settle();
+    expect(seen).toEqual([1, 2]);
+    expect(runs).toBe(2);
+
+    dispose();
+    setCount(3);
+    await settle();
+    expect(runs).toBe(2);
+  });
+
+  it("non-lazy memo is computed eagerly", () => {
+    let runs = 0;
+    createRoot(() => {
+      createMemo(() => (runs++, 1));
+    });
+    expect(runs).toBe(1);
+  });
+
+  it("superseded async run: onCleanup fires, its rejection is swallowed, only the last value lands", async () => {
+    const [id, setId] = createSignal(1);
+    const aborted: number[] = [];
+    const seen: unknown[] = [];
+    const errors: unknown[] = [];
+    createRoot(() => {
+      const data = createMemo(async () => {
+        const current = id();
+        const ctrl = new AbortController();
+        onCleanup(() => {
+          aborted.push(current);
+          ctrl.abort();
+        });
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, 20);
+          ctrl.signal.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(ctrl.signal.reason);
+          });
+        });
+        return current;
+      });
+      createEffect(data, {
+        effect: (v) => void seen.push(v),
+        error: (e) => void errors.push(e),
+      });
+    });
+    await tick(5);
+    setId(2);
+    flush();
+    await tick(5);
+    setId(3);
+    await settle(50);
+    expect(aborted).toEqual([1, 2]);
+    expect(seen).toEqual([3]);
+    expect(errors).toEqual([]);
+  });
+
+  it("async memos chain by reading each other synchronously", async () => {
+    const [id, setId] = createSignal(1);
+    const seen: unknown[] = [];
+    createRoot(() => {
+      const user = createMemo(async () => {
+        const i = id();
+        await tick(5);
+        return { name: `u${i}` };
+      });
+      const posts = createMemo(async () => {
+        const u = user();
+        await tick(5);
+        return `posts of ${u.name}`;
+      });
+      createEffect(posts, (v) => void seen.push(v));
+    });
+    await settle(30);
+    setId(2);
+    await settle(30);
+    expect(seen).toEqual(["posts of u1", "posts of u2"]);
+  });
+
+  it("isPending is true while a refetch is in flight, the old value stays readable", async () => {
+    const [id, setId] = createSignal(1);
+    const states: unknown[] = [];
+    createRoot(() => {
+      const data = createMemo(async () => {
+        const i = id();
+        await tick(10);
+        return i;
+      });
+      createEffect(
+        () => ({ pending: isPending(data), value: data() }),
+        (v) => void states.push(v)
+      );
+    });
+    await settle(20);
+    setId(2);
+    await settle(20);
+    expect(states).toEqual([
+      { pending: false, value: 1 },
+      { pending: true, value: 1 },
+      { pending: false, value: 2 },
+    ]);
+  });
+
+  it("error boundary around a loading boundary created once: loading → ready/refreshing → error → recovery", async () => {
+    const [n, setN] = createSignal(1);
+    const log: string[] = [];
+    createRoot(() => {
+      const data = createMemo(async () => {
+        const v = n();
+        await tick(5);
+        if (v === 2) throw new Error("boom");
+        return v;
+      });
+      const loading = createLoadingBoundary(
+        () => `ready:${data()}${isPending(data) ? ":refreshing" : ""}`,
+        () => "loading"
+      );
+      const view = createErrorBoundary(
+        () => loading(),
+        (err) => `error:${(err() as Error).message}`
+      );
+      createEffect(view, (v) => void log.push(v));
+    });
+    for (const v of [null, 4, 2, 3]) {
+      if (v !== null) setN(v);
+      await settle(20);
+    }
+    // Consecutive duplicates are possible (refreshing emitted twice): dedupe before comparing.
+    const states = log.filter((s, i) => s !== log[i - 1]);
+    expect(states).toEqual([
+      "loading",
+      "ready:1",
+      "ready:1:refreshing",
+      "ready:4",
+      "ready:4:refreshing",
+      "error:boom",
+      "ready:3",
+    ]);
+  });
+
+  it("async projection with key reconciles: unchanged rows keep their identity, in the store and in snapshots", async () => {
+    type Row = { id: number; name: string };
+    const [rows, setRows] = createSignal<Row[]>([
+      { id: 1, name: "a" },
+      { id: 2, name: "b" },
+    ]);
+    let store!: Row[];
+    const snaps: Row[][] = [];
+    createRoot(() => {
+      store = createProjection<Row[]>(
+        async () => {
+          const r = rows();
+          await tick(1);
+          return structuredClone(r);
+        },
+        [],
+        { key: "id" }
+      );
+      createEffect(
+        () => snapshot(deep(store)),
+        (v) => void snaps.push(v)
+      );
+    });
+    await settle(10);
+    const first = store[0];
+    setRows([
+      { id: 1, name: "a" },
+      { id: 2, name: "B" },
+      { id: 3, name: "c" },
+    ]);
+    await settle(10);
+    expect(store.map((r) => r.name)).toEqual(["a", "B", "c"]);
+    expect(store[0]).toBe(first);
+    expect(snaps).toHaveLength(2);
+    expect(snaps[1]![0]).toBe(snaps[0]![0]);
+    expect(snaps[1]![1]).not.toBe(snaps[0]![1]);
+  });
+});

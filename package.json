@@ -1,22 +1,26 @@
 {
-  "name": "repo",
+  "name": "reactivly-monorepo",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "concurrently --names \"client,server\" --prefix-colors \"cyan,magenta\" \"pnpm dev:client-react\" \"pnpm dev:server\"",
-    "dev:client-react": "pnpm --filter @apps/client-react dev",
-    "dev:client-vue": "pnpm --filter @apps/client-vue dev",
-    "dev:server": "pnpm --filter @apps/server dev"
+    "build": "pnpm --filter reactivly build",
+    "test": "pnpm --filter reactivly test",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "check:package": "pnpm --filter reactivly build && node scripts/check-package.mjs",
+    "changeset": "changeset",
+    "example:trpc": "pnpm build && pnpm --filter @examples/trpc dev",
+    "example:orpc": "pnpm build && pnpm --filter @examples/orpc dev"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.6",
-    "concurrently": "^9.2.0",
-    "cross-env": "^7.0.3",
+    "eslint": "^9.0.0",
     "prettier": "^3.5.0",
-    "turbo": "^2.5.4",
-    "typescript": "5.7.3"
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.0.0"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "packageManager": "pnpm@8.15.6"
 }
