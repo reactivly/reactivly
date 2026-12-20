@@ -30,14 +30,16 @@ const step = (name, fn) => {
 // Forbidden bare specifiers per entry (relative imports are followed).
 const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process)(\/|$)/;
 const rules = {
-  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|react|vue|shared)\//] },
-  // pg and sqlite may use the adapters' shared code (dist/shared), which only depends on Solid.
-  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|react|vue|core)\//] },
+  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|react|vue|shared)\//] },
+  // pg, sqlite and mysql may use the adapters' shared code (dist/shared), which only depends on Solid.
+  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|mysql|react|vue|core)\//] },
   // sqlite takes a query function: no driver, no peer.
-  "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|react|vue|core)\//] },
-  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|react|vue|shared)\//] },
-  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|vue|core|shared)\//] },
-  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|sqlite|react|core|shared)\//] },
+  "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|mysql|react|vue|core)\//] },
+  // mysql: triggers mode takes a query function; binlog mode loads the optional peer @vlasky/zongji on demand.
+  "./mysql": { forbid: [NODE, /^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^mysql2/, /^@vlasky\/zongji/], files: [/\/(pg|fs|sqlite|react|vue|core)\//] },
+  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue|shared)\//] },
+  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
+  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|sqlite|mysql|react|core|shared)\//] },
 };
 
 const importRe = /(?:import|export)\s*(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
@@ -99,7 +101,8 @@ try {
       `import { live } from "${pkg.name}";
        import { watchFile } from "${pkg.name}/fs";
        import { createSqliteListener } from "${pkg.name}/sqlite";
-       if ([live, watchFile, createSqliteListener].some((f) => typeof f !== "function")) throw new Error("bad exports");
+       import { createMysqlListener } from "${pkg.name}/mysql";
+       if ([live, watchFile, createSqliteListener, createMysqlListener].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
        if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");

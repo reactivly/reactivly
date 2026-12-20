@@ -19,7 +19,8 @@ watching a value that depends on it receives the new value. You never write inva
 
 ```bash
 npm install @reactivly/core @solidjs/signals
-npm install pg   # only for @reactivly/core/pg
+npm install pg              # only for @reactivly/core/pg
+npm install @vlasky/zongji  # only for @reactivly/core/mysql, binlog mode
 ```
 
 ESM only, Node 22 or later.
@@ -222,6 +223,37 @@ Nothing is watched while no table is read. Two modes:
 
 Writes from any connection or process are seen, in both modes.
 
+### `createMysqlListener(config)` — `@reactivly/core/mysql`
+
+MySQL tables as lazy accessors, like `createPgListener`. Two modes:
+
+```ts
+import { createMysqlListener, changesTriggerSql } from "@reactivly/core/mysql";
+
+// "binlog" (default): reads the binary log like a replica. Needs @vlasky/zongji.
+const listener = createMysqlListener({
+  connection: { host, port, user, password },   // REPLICATION SLAVE, REPLICATION CLIENT, SELECT
+  database: "app",
+});
+
+// "triggers": triggers count the changes, the listener polls the counters. No binlog access needed.
+for (const sql of changesTriggerSql(items)) await pool.query(sql); // once per table, in a migration
+const listener = createMysqlListener({
+  mode: "triggers",
+  query: async (sql) => (await pool.query(sql))[0] as unknown[],   // mysql2/promise, autocommit
+});
+
+const items$ = listener.table(items); // re-runs its readers after each commit that changed items
+```
+
+| `mode` | Detection | Cost |
+|---|---|---|
+| `"binlog"` (default) | Each commit, within milliseconds, per table; also `TRUNCATE` and other DDL. Rolled-back transactions are never seen. | None on writes. One replication connection while something is read; the server sends it every row change, and only the tables being read are decoded. Needs `binlog_format=ROW` (the default since MySQL 5.7) and a `serverId` unique among the server's replicas (random by default). |
+| `"triggers"` | Per table, every `interval` ms (default 500). Commits only. | Triggers run per row and bump one of 16 counter rows per table, picked by connection: concurrent writers do not queue behind a single counter. `TRUNCATE` fires no trigger. |
+
+Changes are grouped: the readers of a table re-run at most once per `batch` window (default 10 ms). Nothing is
+watched while no table is read. Tested against MySQL 8.4; zongji also supports 5.7, 8.0 and MariaDB.
+
 ## Patterns
 
 Everything else is plain Solid:
@@ -255,8 +287,9 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/pg` | `pg` |
 | `@reactivly/core/fs` | — |
 | `@reactivly/core/sqlite` | — (you pass a query function) |
+| `@reactivly/core/mysql` | `@vlasky/zongji` in binlog mode; nothing in triggers mode (you pass a query function) |
 
-`pg` is an optional peer dependency. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
+`pg` and `@vlasky/zongji` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
 
 ## Examples
 
@@ -277,7 +310,7 @@ The repository uses pnpm 12 (pinned in `packageManager`; Corepack or any recent 
 pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
-pnpm test            # Solid contract tests, live, sessions, pg, sqlite and fs
+pnpm test            # Solid contract tests, live, sessions, pg, sqlite, mysql and fs (downloads MySQL once)
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 

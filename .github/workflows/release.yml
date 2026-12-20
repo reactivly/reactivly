@@ -50,6 +50,15 @@ jobs:
         run: pnpm lint
       - if: steps.version.outputs.publish == 'true'
         run: pnpm typecheck
+      # The MySQL tests download MySQL (mysql-memory-server): its libraries, and the download cached.
+      - if: steps.version.outputs.publish == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libaio1t64 libnuma-dev
+      - if: steps.version.outputs.publish == 'true'
+        uses: actions/cache@v6
+        with:
+          path: /tmp/mysqlmsn/binaries
+          key: mysqlmsn-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: mysqlmsn-${{ runner.os }}-
       - if: steps.version.outputs.publish == 'true'
         run: pnpm test
       # Builds the package and checks its published shape before publishing it.

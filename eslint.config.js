@@ -21,7 +21,7 @@ export default tseslint.config(
     // Core (entry `@reactivly/core`): no barrel to sub-paths, no Node, no optional peers.
     files: ["packages/reactivly/src/index.ts", "packages/reactivly/src/core/**/*.ts"],
     rules: restrict([
-      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
+      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/mysql", "**/mysql/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
       { group: NODE, message: "The core must stay runtime-agnostic: no Node built-ins." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Optional peers belong to their own sub-path." },
     ]),
@@ -30,15 +30,15 @@ export default tseslint.config(
     // Internal code shared by the database adapters: a leaf, runtime-agnostic, no driver.
     files: ["packages/reactivly/src/shared/**/*.ts"],
     rules: restrict([
-      { group: ["../core", "../core/**", "../index", "../index.js", "../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Shared code must not import an entry or a sub-path." },
+      { group: ["../core", "../core/**", "../index", "../index.js", "../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Shared code must not import an entry or a sub-path." },
       { group: NODE, message: "Shared code must stay runtime-agnostic: no Node built-ins." },
-      { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Shared code must not depend on a driver or a peer." },
+      { group: ["pg", "mysql2", "mysql2/*", "@vlasky/zongji", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Shared code must not depend on a driver or a peer." },
     ]),
   },
   {
     files: ["packages/reactivly/src/pg/**/*.ts"],
     rules: restrict([
-      { group: ["../fs", "../fs/**", "../sqlite", "../sqlite/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
+      { group: ["../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
       { group: ["react", "vue", "drizzle-orm", "drizzle-orm/*"], message: "Not a dependency of @reactivly/core/pg." },
     ]),
   },
@@ -50,9 +50,16 @@ export default tseslint.config(
     ]),
   },
   {
+    files: ["packages/reactivly/src/mysql/**/*.ts"],
+    rules: restrict([
+      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
+      { group: [...NODE, "pg", "react", "vue", "drizzle-orm", "drizzle-orm/*", "mysql2", "mysql2/*", "@vlasky/zongji"], message: "@reactivly/core/mysql imports no driver: triggers mode takes a query function, binlog mode loads @vlasky/zongji on demand." },
+    ]),
+  },
+  {
     files: ["packages/reactivly/src/fs/**/*.ts"],
     rules: restrict([
-      { group: ["../pg", "../pg/**", "../sqlite", "../sqlite/**", "../react", "../react/**", "../vue", "../vue/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other (fs does not use the database adapters' shared code)." },
+      { group: ["../pg", "../pg/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other (fs does not use the database adapters' shared code)." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of @reactivly/core/fs." },
     ]),
   },
@@ -61,7 +68,7 @@ export default tseslint.config(
     files: ["packages/reactivly/src/react/**/*.ts", "packages/reactivly/src/react/**/*.tsx", "packages/reactivly/src/vue/**/*.ts"],
     rules: restrict([
       { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
-      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other." },
+      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other." },
       { group: [...NODE, "pg", "drizzle-orm", "drizzle-orm/*"], message: "Client code must not depend on Node or server peers." },
     ]),
   }

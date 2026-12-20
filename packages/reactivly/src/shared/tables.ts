@@ -1,4 +1,4 @@
-// Internal: shared by the database sub-paths (pg, and sqlite/mysql to come). Not an export entry.
+// Internal: shared by the database sub-paths (pg, sqlite, mysql). Not an export entry.
 // Only depends on Solid: no Node built-ins, no driver.
 import { createMemo, from, type Accessor } from "@solidjs/signals";
 
