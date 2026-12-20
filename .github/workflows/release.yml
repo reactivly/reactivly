@@ -1,18 +1,27 @@
-name: Publish
+name: Release
 
+# On every push to main:
+# - pending changesets → changesets/action opens or updates the "Version Packages" pull request
+#   (version bump + CHANGELOG);
+# - no pending changeset and a version not on npm yet (the version PR was just merged) → checks,
+#   publish to npm, tag vX.Y.Z and GitHub release with the CHANGELOG section.
+#
+# Publishing uses npm trusted publishing (GitHub OIDC, no stored token): the trusted publisher of
+# @reactivly/core on npmjs.com points at this file, release.yml. Keep the file name.
 on:
-  release:
-    types: [published] # runs when a GitHub release is created, e.g. tag v0.1.0
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-# Trusted publishing: npm authenticates this workflow through GitHub's OIDC token,
-# no npm token is stored. Configure it once on npmjs.com, in the settings of
-# @reactivly/core: GitHub Actions, repository reactivly/reactivly, workflow release.yml.
+concurrency: release
+
 permissions:
-  contents: read
-  id-token: write
+  contents: write # release commit, tag, GitHub release
+  pull-requests: write # the "Version Packages" pull request
+  id-token: write # npm trusted publishing
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -21,21 +30,43 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Check that the tag matches the package version
-        run: |
-          version=$(node -p "require('./packages/reactivly/package.json').version")
-          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "::error::Release tag ${GITHUB_REF_NAME} does not match package version v${version}"
-            exit 1
-          fi
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
+
+      - name: Open or update the version pull request
+        id: changesets
+        uses: changesets/action@v2
+        with:
+          commit-message: "chore: version packages"
+          pr-title: "chore: version packages"
+
+      - name: Is there a new version to publish?
+        id: version
+        if: steps.changesets.outputs.has-changesets == 'false'
+        run: node scripts/release-info.mjs >> "$GITHUB_OUTPUT"
+
+      - if: steps.version.outputs.publish == 'true'
+        run: pnpm lint
+      - if: steps.version.outputs.publish == 'true'
+        run: pnpm typecheck
+      - if: steps.version.outputs.publish == 'true'
+        run: pnpm test
       # Builds the package and checks its published shape before publishing it.
-      - run: pnpm check:package
+      - if: steps.version.outputs.publish == 'true'
+        run: pnpm check:package
+
       # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@latest
-      - name: Publish @reactivly/core
+      - if: steps.version.outputs.publish == 'true'
+        run: npm install -g npm@latest
+      - name: Publish to npm
+        if: steps.version.outputs.publish == 'true'
         working-directory: packages/reactivly
         run: npm publish --access public
+
+      - name: Tag and create the GitHub release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          node scripts/release-info.mjs --notes > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"

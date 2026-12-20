@@ -278,6 +278,14 @@ pnpm test            # Solid contract tests, live, pg and fs
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 
+### Releasing
+
+Releases are automated with [Changesets](https://github.com/changesets/changesets):
+
+1. With a change worth releasing, run `pnpm changeset`: pick the bump (patch, minor, major) and describe the change. Commit the file it creates.
+2. On `main`, the Release workflow keeps a **"chore: version packages"** pull request up to date: version bump and `CHANGELOG.md`.
+3. Merging that pull request publishes to npm (trusted publishing, no token), then tags `vX.Y.Z` and creates the GitHub release with the changelog section.
+
 The design notes, milestones and open points are in [PLAN.md](PLAN.md).
 
 ## License
