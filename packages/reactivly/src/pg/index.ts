@@ -1,5 +1,15 @@
 import pg from "pg";
-import { createMemo, from, type Accessor } from "@solidjs/signals";
+import type { Accessor } from "@solidjs/signals";
+import {
+  createChannels,
+  quoteIdent,
+  quoteLiteral,
+  tableAccessor,
+  tableName,
+  type TableRef,
+} from "../shared/tables.js";
+
+export type { TableRef };
 
 /** The subset of `pg.Client` the listener needs. */
 export interface ListenClient {
@@ -14,21 +24,6 @@ export type PgListenerConfig =
   | { connectionString: string }
   /** A dedicated client: LISTEN holds the connection, do not take it from a pool. */
   | { client: ListenClient };
-
-/** A table name, or a Drizzle table. */
-export type TableRef = string | object;
-
-const drizzleName = Symbol.for("drizzle:Name");
-
-function tableName(table: TableRef): string {
-  if (typeof table === "string") return table;
-  const name = (table as Record<symbol, unknown>)[drizzleName];
-  if (typeof name !== "string") throw new TypeError("Expected a table name or a Drizzle table");
-  return name;
-}
-
-const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
-const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
 export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
@@ -75,67 +70,26 @@ export interface PgListener {
 export function createPgListener(config: PgListenerConfig): PgListener {
   const client: ListenClient =
     "client" in config ? config.client : new pg.Client({ connectionString: config.connectionString });
-  const listeners = new Map<string, Set<{ notify(): void; fail(err: unknown): void }>>();
-  const accessors = new Map<string, Accessor<number>>();
   let connecting: Promise<unknown> | undefined;
 
   const ensureConnected = () => {
     connecting ??= client.connect().then(() => {
-      client.on("notification", (msg) => listeners.get(msg.channel)?.forEach((l) => l.notify()));
-      client.on("error", (err) => listeners.forEach((set) => set.forEach((l) => l.fail(err))));
+      client.on("notification", (msg) => channels.notify(msg.channel));
+      client.on("error", (err) => channels.fail(err));
     });
     return connecting;
   };
 
-  const subscribe = (channel: string, listener: { notify(): void; fail(err: unknown): void }) => {
-    let set = listeners.get(channel);
-    if (!set) {
-      set = new Set();
-      listeners.set(channel, set);
-      ensureConnected()
-        .then(() => client.query(`LISTEN ${quoteIdent(channel)}`))
-        .catch((err: unknown) => listener.fail(err));
-    }
-    set.add(listener);
-    return () => {
-      set.delete(listener);
-      if (set.size === 0 && listeners.get(channel) === set) {
-        listeners.delete(channel);
-        ensureConnected()
-          .then(() => client.query(`UNLISTEN ${quoteIdent(channel)}`))
-          .catch(() => {});
-      }
-    };
-  };
-
-  const channel = (name: string): Accessor<number> => {
-    let accessor = accessors.get(name);
-    if (!accessor) {
-      accessor = createMemo(
-        () =>
-          from<number>((next, error) => {
-            let version = 0;
-            next(version);
-            return subscribe(name, { notify: () => next(++version), fail: error });
-          }),
-        { lazy: true }
-      );
-      accessors.set(name, accessor);
-    }
-    return accessor;
-  };
+  const channels = createChannels({
+    start: (name) => ensureConnected().then(() => client.query(`LISTEN ${quoteIdent(name)}`)),
+    stop: (name) => ensureConnected().then(() => client.query(`UNLISTEN ${quoteIdent(name)}`)),
+  });
 
   return {
-    table<T extends TableRef>(table: T): Accessor<T> {
-      const changes = channel(channelFor(table));
-      return () => {
-        changes();
-        return table;
-      };
-    },
-    channel,
+    table: (table) => tableAccessor(table, channels.channel(channelFor(table))),
+    channel: channels.channel,
     async close() {
-      listeners.clear();
+      channels.clear();
       if (connecting) await client.end();
     },
   };

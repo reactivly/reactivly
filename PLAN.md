@@ -132,7 +132,7 @@ Les états identiques consécutifs sont dédupliqués. Si le consommateur est le
 ## 6. Structure et publication
 
 ```
-packages/reactivly/   ← seul paquet publié
+packages/reactivly/   ← seul paquet publié (src/shared/ : code interne commun aux adaptateurs de base de données)
 examples/shared/      ← l'état (Solid), partagé par les deux exemples
 examples/trpc/        ← utilisent @reactivly/core via workspace:*
 examples/orpc/
@@ -153,7 +153,7 @@ Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées o
 Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ces règles :
 
 1. **Pas de barrel** : l'entrée `@reactivly/core` ne réexporte aucun autre sous-chemin.
-2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, `react` et `vue` n'importent du cœur que des types, pour ne rien embarquer de Node dans le navigateur.
+2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, `react` et `vue` n'importent du cœur que des types, pour ne rien embarquer de Node dans le navigateur. Seule exception : les adaptateurs de base de données (`pg`, puis `sqlite` et `mysql`) partagent `src/shared/`, un module interne non exporté qui ne dépend que de Solid (ni Node, ni pilote) et n'importe aucune entrée ni aucun sous-chemin. Le cœur, `fs`, `react` et `vue` ne l'importent pas.
 3. **`"sideEffects": false`** dans le `package.json`.
 4. **Aucune dépendance Node** (`node:*`, `pg`, `fs`…) hors de `pg` et `fs`.
 
@@ -178,7 +178,12 @@ Commande locale : `pnpm check:package`.
 4. ✅ **Adaptateurs** : `@reactivly/core/pg` (client simulé) et `@reactivly/core/fs` (vrais fichiers).
 5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, chacun en WebSocket et en SSE sur le même port, session par cookie, client React). Tests de bout en bout (15 vérifications, pour chaque bibliothèque et chaque transport, dont la reprise de session sur l'autre transport), tests SSE autonomes et test d'annulation oRPC. Voir `examples/README.md`.
 6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
-7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ `release.yml` : contrôles complets puis publication par trusted publishing (OIDC, sans jeton npm), déclenchée par une release GitHub `vX.Y.Z` qui doit correspondre à la version du paquet. Nom publié : `@reactivly/core` (`reactivly` est refusé par npm, trop proche de `reactify`). Reste : configurer le trusted publisher sur npmjs.com, puis publier la 0.1.0.
+7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ `release.yml` : contrôles complets puis publication par trusted publishing (OIDC, sans jeton npm), déclenchée par une release GitHub `vX.Y.Z` qui doit correspondre à la version du paquet. Nom publié : `@reactivly/core` (`reactivly` est refusé par npm, trop proche de `reactify`). ✅ `@reactivly/core@0.1.0` publié (décembre 2026).
+8. **Adaptateurs de base de données** :
+   - ✅ **Module commun** `src/shared/tables.ts` : `tableName` (texte ou table Drizzle, tout dialecte), citation SQL, compteurs de changements par nom en accessors paresseux (`createChannels` : `start` au premier lecteur, `stop` après le dernier), `tableAccessor`. `pg` refactoré dessus, comportement inchangé (tests unitaires et de bout en bout sur Postgres).
+   - **SQLite** (`@reactivly/core/sqlite`, sans pilote imposé : une fonction de requête et le chemin du fichier). Triggers par table vers `_reactivly_changes` par défaut ; détection par `PRAGMA data_version` sur une connexion dédiée, déclenchée par `fs.watch` (fichier et `-wal`) avec un intervalle de secours ; mode sans trigger en option (tout commit invalide toutes les tables surveillées). Banc d'essai (Node 26, SQLite 3.54, WAL) : `data_version` ≈ 4 µs, relecture des compteurs ≈ 8 µs ; triggers invisibles pour des écritures applicatives (+0,04 à 0,35 ms par commit), mais ×2 à ×3 sur les écritures en masse, et `DELETE` sans `WHERE` perd son optimisation (1 ms → 60 à 280 ms pour 100 000 lignes).
+   - **Regrouper les invalidations** dans l'adaptateur (une dizaine de ms) : une rafale de changements donne une seule invalidation par table. Aussi pour `pg`.
+   - **MySQL** (`@reactivly/core/mysql`) : binlog par défaut avec `@vlasky/zongji` (`mysql2`, ESM, types, MySQL 5.7 à 8.4 et MariaDB 11.8 annoncés, MIT, un seul mainteneur), en peers optionnelles. Prérequis : `binlog_format=ROW`, `binlog_row_metadata=FULL` recommandé, droits de réplication, un `serverId` par instance. Repli par triggers si le binlog est inaccessible : journal de changements en ajout seul (pas de compteur unique, qui sérialiserait les écritures concurrentes sous InnoDB), lu à intervalle. Avant d'écrire l'adaptateur : prototype contre un vrai MySQL lancé sans Docker.
 
 ### Plus tard (non prioritaire)
 

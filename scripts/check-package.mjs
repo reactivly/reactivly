@@ -30,11 +30,12 @@ const step = (name, fn) => {
 // Forbidden bare specifiers per entry (relative imports are followed).
 const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process)(\/|$)/;
 const rules = {
-  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|react|vue)\//] },
-  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|react|vue)\//] },
-  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|react|vue)\//] },
-  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|vue|core)\//] },
-  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|react|core)\//] },
+  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|react|vue|shared)\//] },
+  // pg may use the adapters' shared code (dist/shared), which only depends on Solid.
+  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|react|vue|core)\//] },
+  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|react|vue|shared)\//] },
+  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|vue|core|shared)\//] },
+  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|react|core|shared)\//] },
 };
 
 const importRe = /(?:import|export)\s*(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
