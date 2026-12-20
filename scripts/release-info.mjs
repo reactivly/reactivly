@@ -1,6 +1,7 @@
 // Release helper for .github/workflows/release.yml.
 //   node scripts/release-info.mjs          → GitHub outputs: version, tag, publish (true when this version is not on npm)
-//   node scripts/release-info.mjs --notes  → the CHANGELOG section of this version, as release notes
+//   node scripts/release-info.mjs --notes  → the CHANGELOG section of this version, as release notes, with a link
+//                                            to every change since the previous version on npm
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -8,8 +9,26 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgDir = join(root, "packages", "reactivly");
-const { name, version } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+const { name, version, repository } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
 const tag = `v${version}`;
+
+const npm = (args) =>
+  execFileSync("npm", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
+
+/** The highest stable version on npm below this one, or undefined. */
+function previousVersion() {
+  const parse = (v) => v.split(".").map(Number);
+  const below = (a, b) => {
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i];
+    return false;
+  };
+  const current = parse(version);
+  const versions = [].concat(JSON.parse(npm(["view", name, "versions", "--json"])));
+  return versions
+    .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && below(parse(v), current))
+    .sort((a, b) => (below(parse(a), parse(b)) ? -1 : 1))
+    .at(-1);
+}
 
 if (process.argv.includes("--notes")) {
   const changelog = join(pkgDir, "CHANGELOG.md");
@@ -22,15 +41,15 @@ if (process.argv.includes("--notes")) {
     const next = body.search(/\n## \d/);
     notes = (next === -1 ? body : body.slice(0, next)).trim();
   }
-  console.log(`${notes || `Release ${version}.`}\n\nnpm: https://www.npmjs.com/package/${name}/v/${version}`);
+  const repo = String(repository?.url ?? "").replace(/^git\+/, "").replace(/\.git$/, "");
+  const previous = previousVersion();
+  const links = [`npm: https://www.npmjs.com/package/${name}/v/${version}`];
+  if (previous && repo) links.push(`All changes since ${previous}: ${repo}/compare/v${previous}...${tag}`);
+  console.log(`${notes || `Release ${version}.`}\n\n${links.join("\n")}`);
 } else {
   let published = false;
   try {
-    const out = execFileSync("npm", ["view", `${name}@${version}`, "version"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32",
-    });
+    const out = npm(["view", `${name}@${version}`, "version"]);
     published = out.trim() === version;
   } catch (err) {
     // E404: this version (or the package) does not exist yet. Anything else (network…) must not
