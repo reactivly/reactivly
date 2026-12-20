@@ -11,18 +11,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@reactivly/core": "workspace:*",
     "@solidjs/signals": "^2.0.5",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
-    "@reactivly/core": "workspace:*",
-    "ws": "^8.23.3"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/node": "^24.3.0",
-    "@types/pg": "^8.11.0",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "embedded-postgres": "19.0.0-beta.20",
     "tsx": "^4.23.16",
-    "typescript": "^5.9.2"
+    "typescript": "^6.0.3"
   }
 }

@@ -34,16 +34,16 @@ jobs:
 
       - name: Open or update the version pull request
         id: changesets
-        # v1 matches Changesets CLI v2 (the v2 action requires CLI v3, which requires pnpm 10).
-        # No publish input: it only maintains the version pull request; publishing is below.
-        uses: changesets/action@v1
+        # No publish input: it only maintains the version pull request; publishing is below
+        # (changeset publish would not use npm trusted publishing).
+        uses: changesets/action@v2
         with:
-          commit: "chore: version packages"
-          title: "chore: version packages"
+          commit-message: "chore: version packages"
+          pr-title: "chore: version packages"
 
       - name: Is there a new version to publish?
         id: version
-        if: steps.changesets.outputs.hasChangesets == 'false'
+        if: steps.changesets.outputs.has-changesets == 'false'
         run: node scripts/release-info.mjs >> "$GITHUB_OUTPUT"
 
       - if: steps.version.outputs.publish == 'true'

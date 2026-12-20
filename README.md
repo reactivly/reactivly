@@ -271,10 +271,13 @@ pnpm example:orpc   # http://localhost:3001
 
 ## Development
 
+The repository uses pnpm 12 (pinned in `packageManager`; Corepack or any recent pnpm picks it up).
+
 ```bash
+pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
-pnpm test            # Solid contract tests, live, pg and fs
+pnpm test            # Solid contract tests, live, sessions, pg, sqlite and fs
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 

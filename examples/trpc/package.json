@@ -11,27 +11,27 @@
   },
   "dependencies": {
     "@examples/shared": "workspace:*",
+    "@reactivly/core": "workspace:*",
     "@solidjs/signals": "^2.0.5",
-    "@tanstack/react-query": "^5.108.8",
-    "@trpc/client": "^11.37.1",
-    "@trpc/server": "^11.37.1",
-    "@trpc/tanstack-react-query": "^11.37.1",
+    "@tanstack/react-query": "^5.108.9",
+    "@trpc/client": "^11.37.2",
+    "@trpc/server": "^11.37.2",
+    "@trpc/tanstack-react-query": "^11.37.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "@reactivly/core": "workspace:*",
-    "ws": "^8.23.3",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^24.3.0",
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^10.1.0",
-    "eventsource": "^4",
+    "eventsource": "^5.1.7",
     "tsx": "^4.23.16",
-    "typescript": "^5.9.2",
+    "typescript": "^6.0.3",
     "vite": "^8.4.4"
   }
 }

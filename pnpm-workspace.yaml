@@ -1,3 +1,17 @@
 packages:
   - "packages/*"
   - "examples/*"
+
+# Dependency build scripts pnpm may run (all others are blocked).
+allowBuilds:
+  # Vite and tsx (examples): installs the platform binary.
+  esbuild: true
+  # Embedded Postgres (examples/shared): restores the symlinks of the Postgres binaries.
+  "@embedded-postgres/darwin-arm64": true
+  "@embedded-postgres/darwin-x64": true
+  "@embedded-postgres/linux-arm": true
+  "@embedded-postgres/linux-arm64": true
+  "@embedded-postgres/linux-ia32": true
+  "@embedded-postgres/linux-ppc64": true
+  "@embedded-postgres/linux-x64": true
+  "@embedded-postgres/windows-x64": true
