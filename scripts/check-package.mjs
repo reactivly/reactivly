@@ -30,12 +30,14 @@ const step = (name, fn) => {
 // Forbidden bare specifiers per entry (relative imports are followed).
 const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process)(\/|$)/;
 const rules = {
-  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|react|vue|shared)\//] },
-  // pg may use the adapters' shared code (dist/shared), which only depends on Solid.
-  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|react|vue|core)\//] },
-  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|react|vue|shared)\//] },
-  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|vue|core|shared)\//] },
-  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|react|core|shared)\//] },
+  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|react|vue|shared)\//] },
+  // pg and sqlite may use the adapters' shared code (dist/shared), which only depends on Solid.
+  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|react|vue|core)\//] },
+  // sqlite takes a query function: no driver, no peer.
+  "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|react|vue|core)\//] },
+  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|react|vue|shared)\//] },
+  "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|vue|core|shared)\//] },
+  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|sqlite|react|core|shared)\//] },
 };
 
 const importRe = /(?:import|export)\s*(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
@@ -94,9 +96,10 @@ try {
 
     writeFileSync(
       join(app, "check.mjs"),
-      `import { live } from "@reactivly/core";
-       import { watchFile } from "@reactivly/core/fs";
-       if (typeof live !== "function" || typeof watchFile !== "function") throw new Error("bad exports");
+      `import { live } from "${pkg.name}";
+       import { watchFile } from "${pkg.name}/fs";
+       import { createSqliteListener } from "${pkg.name}/sqlite";
+       if ([live, watchFile, createSqliteListener].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
        if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");

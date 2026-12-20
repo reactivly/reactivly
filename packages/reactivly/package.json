@@ -25,6 +25,10 @@
       "types": "./dist/fs/index.d.ts",
       "default": "./dist/fs/index.js"
     },
+    "./sqlite": {
+      "types": "./dist/sqlite/index.d.ts",
+      "default": "./dist/sqlite/index.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -69,6 +73,7 @@
     "orpc",
     "websocket",
     "postgres",
-    "reactive"
+    "reactive",
+    "sqlite"
   ]
 }

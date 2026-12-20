@@ -12,7 +12,7 @@ watching a value that depends on it receives the new value. You never write inva
 - **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `yield* live(fn, { signal })`.
 - **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.
 - **Global or per connection, by where you declare it.** Module level is shared by every client; inside a connection's `createRoot` it belongs to that client.
-- **External sources.** Postgres tables (LISTEN/NOTIFY) and files, only watched while someone reads them.
+- **External sources.** Postgres tables (LISTEN/NOTIFY), SQLite tables and files, only watched while someone reads them.
 - **Type-safe end to end**, through your transport's own inference.
 
 ## Install
@@ -191,6 +191,33 @@ in a migration. `channelFor(table)` gives the channel name.
 The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by
 replacing the file are followed. Options: `encoding` (default `"utf8"`), `debounce` (default 20 ms).
 
+### `createSqliteListener(config)` — `@reactivly/core/sqlite`
+
+SQLite tables as lazy accessors, like `createPgListener`. No driver is imposed: give it a query function on a
+connection **dedicated to the listener** (SQLite only reports to a connection the commits of other connections).
+
+```ts
+import { DatabaseSync } from "node:sqlite"; // or better-sqlite3, libsql…
+import { createSqliteListener, changesTriggerSql } from "@reactivly/core/sqlite";
+
+db.exec(changesTriggerSql(items));            // once, in a migration ("triggers" mode only)
+
+const watcher = new DatabaseSync("app.db");   // the listener's own connection
+const listener = createSqliteListener({ path: "app.db", query: (sql) => watcher.prepare(sql).all() });
+const items$ = listener.table(items);         // re-runs its readers after each commit that changed items
+```
+
+A commit is noticed through `PRAGMA data_version` (a few µs), checked when the database files change and every
+`interval` ms (default 1000) in case a file event is missed. Bursts of commits are grouped (`debounce`, default 10 ms).
+Nothing is watched while no table is read. Two modes:
+
+| `mode` | Detection | Cost |
+|---|---|---|
+| `"triggers"` (default) | Per table: only the changed tables re-run their readers. Needs `changesTriggerSql(table)` once per table. | SQLite triggers run per row: invisible for application writes, but bulk writes on the table cost about 2–3×, and `DELETE` without `WHERE` loses its fast path. |
+| `"data_version"` | Any commit re-runs the readers of every watched table. No trigger, no schema change. | None on writes; more re-reads. |
+
+Writes from any connection or process are seen, in both modes.
+
 ## Patterns
 
 Everything else is plain Solid:
@@ -223,6 +250,7 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core` | `@solidjs/signals` |
 | `@reactivly/core/pg` | `pg` |
 | `@reactivly/core/fs` | — |
+| `@reactivly/core/sqlite` | — (you pass a query function) |
 
 `pg` is an optional peer dependency. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
 
