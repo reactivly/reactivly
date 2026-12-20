@@ -3,9 +3,9 @@ import { createMemo, createProjection, createRoot, createSignal, onCleanup } fro
 import { asc, count, eq, sql } from "drizzle-orm";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { watchFile } from "reactivly/fs";
-import { createPgListener } from "reactivly/pg";
-import { createSessions } from "reactivly";
+import { watchFile } from "@reactivly/core/fs";
+import { createPgListener } from "@reactivly/core/pg";
+import { createSessions } from "@reactivly/core";
 import { DATABASE_URL, db, items, type Item } from "./db.js";
 
 /* ---------- Global: module level, shared by every client ---------- */

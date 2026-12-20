@@ -7,7 +7,7 @@ import { os, type RouterClient } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/node";
 import { createMemo, createSignal, onCleanup } from "@solidjs/signals";
 import { createServer } from "node:http";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const [tick, setTick] = createSignal(0);

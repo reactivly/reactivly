@@ -12,7 +12,7 @@ import {
   untilClose,
   setCounter,
 } from "@examples/shared";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 import { z } from "zod";
 
 /**

@@ -1,4 +1,4 @@
-import type { LiveState } from "reactivly";
+import type { LiveState } from "@reactivly/core";
 import type { ReactNode } from "react";
 
 /** Renders a LiveState: loading, value (dimmed while refreshing) or error. */

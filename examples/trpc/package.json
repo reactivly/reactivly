@@ -18,7 +18,7 @@
     "@trpc/tanstack-react-query": "^11.37.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "reactivly": "workspace:*",
+    "@reactivly/core": "workspace:*",
     "ws": "^8.23.3",
     "zod": "^4.6.7"
   },

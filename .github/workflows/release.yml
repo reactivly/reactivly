@@ -2,7 +2,14 @@ name: Publish
 
 on:
   release:
-    types: [published] # runs when a GitHub release is created
+    types: [published] # runs when a GitHub release is created, e.g. tag v0.1.0
+
+# Trusted publishing: npm authenticates this workflow through GitHub's OIDC token,
+# no npm token is stored. Configure it once on npmjs.com, in the settings of
+# @reactivly/core: GitHub Actions, repository reactivly/reactivly, workflow release.yml.
+permissions:
+  contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -12,16 +19,23 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(node -p "require('./packages/reactivly/package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match package version v${version}"
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       # Builds the package and checks its published shape before publishing it.
       - run: pnpm check:package
-      - name: Publish reactivly
-        run: pnpm --filter reactivly publish --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - name: Publish @reactivly/core
+        working-directory: packages/reactivly
+        run: npm publish --access public

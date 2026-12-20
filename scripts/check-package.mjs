@@ -1,8 +1,8 @@
-// Checks the published shape of `reactivly` (PLAN.md §6):
+// Checks the published shape of `@reactivly/core` (PLAN.md §6):
 // 1. publint + arethetypeswrong on the packed tarball;
 // 2. import graph of each built entry: no barrel, no forbidden specifiers;
 // 3. a clean install of the tarball WITHOUT optional peers can import the entries that don't need them.
-// Run after `pnpm --filter reactivly build`.
+// Run after `pnpm --filter @reactivly/core build`.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,12 +93,12 @@ try {
 
     writeFileSync(
       join(app, "check.mjs"),
-      `import { live } from "reactivly";
-       import { watchFile } from "reactivly/fs";
+      `import { live } from "@reactivly/core";
+       import { watchFile } from "@reactivly/core/fs";
        if (typeof live !== "function" || typeof watchFile !== "function") throw new Error("bad exports");
        let pgFailed = false;
-       try { await import("reactivly/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
-       if (!pgFailed) throw new Error("reactivly/pg should require the pg peer");
+       try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
+       if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");
        console.log("ok");`
     );
     const out = run("node", ["check.mjs"], app);

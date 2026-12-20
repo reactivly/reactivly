@@ -3,7 +3,7 @@
 import EmbeddedPostgres from "embedded-postgres";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { notifyTriggerSql } from "reactivly/pg";
+import { notifyTriggerSql } from "@reactivly/core/pg";
 
 const pgServer = new EmbeddedPostgres({
   databaseDir: fileURLToPath(new URL("../.pgdata", import.meta.url)),

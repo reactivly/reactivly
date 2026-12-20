@@ -8,7 +8,7 @@ import {
   setCounter,
   type Session,
 } from "@examples/shared";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 import { z } from "zod";
 
 /** The client's session (found by cookie), put in the context by server/index.ts for both transports. */

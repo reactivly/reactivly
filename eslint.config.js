@@ -18,7 +18,7 @@ export default tseslint.config(
     },
   },
   {
-    // Core (entry `reactivly`): no barrel to sub-paths, no Node, no optional peers.
+    // Core (entry `@reactivly/core`): no barrel to sub-paths, no Node, no optional peers.
     files: ["packages/reactivly/src/index.ts", "packages/reactivly/src/core/**/*.ts"],
     rules: restrict([
       { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**"], message: "The core must not import a sub-path (no barrel)." },
@@ -30,14 +30,14 @@ export default tseslint.config(
     files: ["packages/reactivly/src/pg/**/*.ts"],
     rules: restrict([
       { group: ["../fs", "../fs/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
-      { group: ["react", "vue", "drizzle-orm", "drizzle-orm/*"], message: "Not a dependency of reactivly/pg." },
+      { group: ["react", "vue", "drizzle-orm", "drizzle-orm/*"], message: "Not a dependency of @reactivly/core/pg." },
     ]),
   },
   {
     files: ["packages/reactivly/src/fs/**/*.ts"],
     rules: restrict([
       { group: ["../pg", "../pg/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other." },
-      { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of reactivly/fs." },
+      { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of @reactivly/core/fs." },
     ]),
   },
   {

@@ -5,7 +5,7 @@ import { initTRPC } from "@trpc/server";
 import { createHTTPServer } from "@trpc/server/adapters/standalone";
 import { createMemo, createSignal, onCleanup } from "@solidjs/signals";
 import { EventSource } from "eventsource";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const [tick, setTick] = createSignal(0);

@@ -26,7 +26,7 @@ The pages reach the servers through Vite's proxy (`/trpc`, `/rpc`), so the cooki
 
 No Docker needed: `pnpm --filter @examples/shared db` starts an embedded Postgres on port 5433
 (data in `examples/shared/.pgdata`) and creates the `items` table with its NOTIFY trigger.
-Set `DATABASE_URL` to use your own database instead (run `notifyTriggerSql("items")` from `reactivly/pg` on it).
+Set `DATABASE_URL` to use your own database instead (run `notifyTriggerSql("items")` from `@reactivly/core/pg` on it).
 
 From the repository root:
 
@@ -36,7 +36,7 @@ pnpm example:trpc   # http://localhost:3000 (server on 2022)
 pnpm example:orpc   # http://localhost:3001 (server on 2023)
 ```
 
-Each command builds `reactivly`, then starts the database, the server and Vite. Run one at a time (they share the database port).
+Each command builds `@reactivly/core`, then starts the database, the server and Vite. Run one at a time (they share the database port).
 
 The counter, the file and the posts table are shared by every client; the user and the min-length filter
 belong to the session. Edit `examples/shared/data.txt` to see it pushed.

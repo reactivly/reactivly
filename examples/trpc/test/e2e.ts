@@ -5,7 +5,7 @@ import { createTRPCClient, createWSClient, httpBatchLink, httpSubscriptionLink, 
 import { EventSource } from "eventsource";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type { LiveState } from "reactivly";
+import type { LiveState } from "@reactivly/core";
 import WS from "ws";
 import type { AppRouter } from "../server/router.ts";
 

@@ -18,8 +18,8 @@ watching a value that depends on it receives the new value. You never write inva
 ## Install
 
 ```bash
-npm install reactivly @solidjs/signals
-npm install pg   # only for reactivly/pg
+npm install @reactivly/core @solidjs/signals
+npm install pg   # only for @reactivly/core/pg
 ```
 
 ESM only, Node 22 or later.
@@ -31,7 +31,7 @@ ESM only, Node 22 or later.
 ```ts
 // state.ts
 import { createMemo, createProjection, createRoot, createSignal, onCleanup } from "@solidjs/signals";
-import { createPgListener } from "reactivly/pg";
+import { createPgListener } from "@reactivly/core/pg";
 import { db, items } from "./db"; // your Drizzle setup
 
 // Module level: global, shared by every client
@@ -69,7 +69,7 @@ With **tRPC v11** (WebSocket):
 ```ts
 import { initTRPC } from "@trpc/server";
 import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 
 export function createContext({ res }: CreateWSSContextFnOptions) {
   const session = createSession();          // createContext runs once per connection
@@ -94,7 +94,7 @@ With **oRPC** (WebSocket), the procedures are the same; the session is created p
 ```ts
 import { os } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/ws";
-import { live } from "reactivly";
+import { live } from "@reactivly/core";
 
 const base = os.$context<{ session: Session }>();
 const router = {
@@ -118,7 +118,7 @@ and every mutation is its own HTTP request: the session cannot live in a connect
 a token) and let `createSessions` keep its root:
 
 ```ts
-import { createSessions } from "reactivly";
+import { createSessions } from "@reactivly/core";
 
 const sessions = createSessions(() => createSession(), { ttl: 30_000 });
 
@@ -151,7 +151,7 @@ Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-rea
 
 ## API
 
-### `live(fn, options?)` — `reactivly`
+### `live(fn, options?)` — `@reactivly/core`
 
 Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
@@ -162,7 +162,7 @@ Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
 states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
 
-### `createSessions(create, options?)` — `reactivly`
+### `createSessions(create, options?)` — `@reactivly/core`
 
 A registry of sessions keyed by an id, for clients that make several requests or reconnect.
 `create(id)` returns anything with a `dispose()`, typically a `createRoot` result.
@@ -172,7 +172,7 @@ A registry of sessions keyed by an id, for clients that make several requests or
 - `delete(id)`: disposes it now (e.g. on logout); `clear()`: disposes all; `size`.
 - `options.ttl`: how long a session nobody holds stays alive, in ms (default 60 000).
 
-### `createPgListener(config)` — `reactivly/pg`
+### `createPgListener(config)` — `@reactivly/core/pg`
 
 One dedicated connection, shared by every channel. A channel is `LISTEN`ed only while something reads it.
 
@@ -186,7 +186,7 @@ await listener.close();
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.
 
-### `watchFile(path, options?)` — `reactivly/fs`
+### `watchFile(path, options?)` — `@reactivly/core/fs`
 
 The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by
 replacing the file are followed. Options: `encoding` (default `"utf8"`), `debounce` (default 20 ms).
@@ -220,11 +220,11 @@ One package, split into sub-paths. You only load what you import:
 
 | Import | Needs |
 |---|---|
-| `reactivly` | `@solidjs/signals` |
-| `reactivly/pg` | `pg` |
-| `reactivly/fs` | — |
+| `@reactivly/core` | `@solidjs/signals` |
+| `@reactivly/core/pg` | `pg` |
+| `@reactivly/core/fs` | — |
 
-`pg` is an optional peer dependency. The entry `reactivly` never imports a sub-path, and sub-paths never import each other.
+`pg` is an optional peer dependency. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
 
 ## Examples
 

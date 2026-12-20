@@ -1,5 +1,5 @@
 {
-  "name": "reactivly",
+  "name": "@reactivly/core",
   "version": "0.1.0",
   "description": "Live queries over tRPC or oRPC, defined with Solid 2 signals.",
   "license": "ISC",

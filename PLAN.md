@@ -18,7 +18,7 @@
 | Mutations | Rien à fournir : mutations tRPC/oRPC classiques qui appellent les setters Solid |
 | Ce qu'on abandonne | Le serveur WS et le client maison de `main`, `defineEndpoint`, `queries.ts`, `mutations.ts`, l'ancien `server-pg`, RxJS |
 | Ce qu'on garde de `main` | Le monorepo pnpm (pour les exemples), changesets, le workflow de release. Turbo est supprimé |
-| Publication | **Un seul paquet `reactivly`**, découpé en sous-chemins (`reactivly`, `reactivly/pg`, `reactivly/fs`, `reactivly/react`, `reactivly/vue`). Voir la section 6 |
+| Publication | **Un seul paquet `@reactivly/core`**, découpé en sous-chemins (`@reactivly/core`, `@reactivly/core/pg`, `@reactivly/core/fs`, `@reactivly/core/react`, `@reactivly/core/vue`). Voir la section 6 |
 
 ## 2. Ce que fournit Reactivly
 
@@ -27,9 +27,9 @@
 | `live(fn, { signal })` | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort` |
 | `LiveState<T>` (type) | Format partagé entre le serveur et les hooks client |
 | `createSessions(create, { ttl })` | Registre de sessions par identifiant (cookie, jeton) : nécessaire en SSE (une requête par appel) et pour retrouver la session après une reconnexion WebSocket. `hold(id, signal)` garde la session tant que la requête dure, puis `ttl` ms |
-| `createPgListener(config)` (`reactivly/pg`) | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe |
-| `notifyTriggerSql(table)`, `channelFor(table)` (`reactivly/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration |
-| `watchFile(path)` (`reactivly/fs`) | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques |
+| `createPgListener(config)` (`@reactivly/core/pg`) | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe |
+| `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration |
+| `watchFile(path)` (`@reactivly/core/fs`) | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques |
 | Hooks React / Vue (plus tard) | Exposent `{ data, status, refreshing, error }` à partir d'un abonnement tRPC/oRPC |
 
 Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
@@ -39,8 +39,8 @@ Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulat
 ```ts
 import { createSignal, createMemo, createProjection, createRoot, onCleanup } from "@solidjs/signals";
 import { setTimeout as sleep } from "node:timers/promises";
-import { live } from "reactivly";
-import { createPgListener } from "reactivly/pg";
+import { live } from "@reactivly/core";
+import { createPgListener } from "@reactivly/core/pg";
 
 // niveau module : global, partagé par tous les clients
 export const [counter, setCounter] = createSignal(0);
@@ -134,17 +134,17 @@ Les états identiques consécutifs sont dédupliqués. Si le consommateur est le
 ```
 packages/reactivly/   ← seul paquet publié
 examples/shared/      ← l'état (Solid), partagé par les deux exemples
-examples/trpc/        ← utilisent reactivly via workspace:*
+examples/trpc/        ← utilisent @reactivly/core via workspace:*
 examples/orpc/
 ```
 
 | Sous-chemin | Contenu | Peers nécessaires |
 |---|---|---|
-| `reactivly` | `live`, `LiveState`, `createSessions` | `@solidjs/signals` |
-| `reactivly/pg` | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
-| `reactivly/fs` | `watchFile` | — |
-| `reactivly/react` (plus tard) | Hook `LiveState` | `react` |
-| `reactivly/vue` (plus tard) | Composable `LiveState` | `vue` |
+| `@reactivly/core` | `live`, `LiveState`, `createSessions` | `@solidjs/signals` |
+| `@reactivly/core/pg` | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
+| `@reactivly/core/fs` | `watchFile` | — |
+| `@reactivly/core/react` (plus tard) | Hook `LiveState` | `react` |
+| `@reactivly/core/vue` (plus tard) | Composable `LiveState` | `vue` |
 
 Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées optionnelles dans `peerDependenciesMeta`.
 
@@ -152,7 +152,7 @@ Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées o
 
 Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ces règles :
 
-1. **Pas de barrel** : l'entrée `reactivly` ne réexporte aucun autre sous-chemin.
+1. **Pas de barrel** : l'entrée `@reactivly/core` ne réexporte aucun autre sous-chemin.
 2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, `react` et `vue` n'importent du cœur que des types, pour ne rien embarquer de Node dans le navigateur.
 3. **`"sideEffects": false`** dans le `package.json`.
 4. **Aucune dépendance Node** (`node:*`, `pg`, `fs`…) hors de `pg` et `fs`.
@@ -165,7 +165,7 @@ Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ce
 | 2 (`react` / `vue`) | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent |
 | 1, 2, 4 sur le build | `scripts/check-package.mjs` suit le graphe d'imports de chaque entrée de `dist` et refuse les spécifiers interdits ; une entrée sans règle fait échouer le contrôle |
 | 3 | Même script : `"sideEffects": false` obligatoire |
-| Peers optionnelles | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `reactivly` et `reactivly/fs`, et `reactivly/pg` doit réclamer `pg` |
+| Peers optionnelles | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `@reactivly/core` et `@reactivly/core/fs`, et `@reactivly/core/pg` doit réclamer `pg` |
 | `exports`, types | `publint --strict` et `attw --profile esm-only` sur le paquet packé |
 
 Commande locale : `pnpm check:package`.
@@ -175,10 +175,10 @@ Commande locale : `pnpm check:package`.
 1. ✅ **Mise en place** : branche `signals`, `packages/reactivly`, turbo supprimé, Vitest, contrôles d'isolation en CI.
 2. ✅ **Vérifier Solid sur Node** : `test/solid-contract.test.ts` (8 tests de contrat, à relancer à chaque mise à jour de Solid).
 3. ✅ **Pont `live`** : `test/live.test.ts` (11 tests : états, erreurs, consommateur lent, nettoyage, partage d'un memo lazy, isolation des sessions, projections).
-4. ✅ **Adaptateurs** : `reactivly/pg` (client simulé) et `reactivly/fs` (vrais fichiers).
+4. ✅ **Adaptateurs** : `@reactivly/core/pg` (client simulé) et `@reactivly/core/fs` (vrais fichiers).
 5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, chacun en WebSocket et en SSE sur le même port, session par cookie, client React). Tests de bout en bout (15 vérifications, pour chaque bibliothèque et chaque transport, dont la reprise de session sur l'autre transport), tests SSE autonomes et test d'annulation oRPC. Voir `examples/README.md`.
 6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
-7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ build et contrôles dans `release.yml`. Reste : premier changeset et publication.
+7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ `release.yml` : contrôles complets puis publication par trusted publishing (OIDC, sans jeton npm), déclenchée par une release GitHub `vX.Y.Z` qui doit correspondre à la version du paquet. Nom publié : `@reactivly/core` (`reactivly` est refusé par npm, trop proche de `reactify`). Reste : configurer le trusted publisher sur npmjs.com, puis publier la 0.1.0.
 
 ### Plus tard (non prioritaire)
 

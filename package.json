@@ -3,11 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter reactivly build",
-    "test": "pnpm --filter reactivly test",
+    "build": "pnpm --filter @reactivly/core build",
+    "test": "pnpm --filter @reactivly/core test",
     "lint": "eslint .",
     "typecheck": "pnpm build && pnpm -r typecheck",
-    "check:package": "pnpm --filter reactivly build && node scripts/check-package.mjs",
+    "check:package": "pnpm --filter @reactivly/core build && node scripts/check-package.mjs",
     "changeset": "changeset",
     "example:trpc": "pnpm build && pnpm --filter @examples/trpc dev",
     "example:orpc": "pnpm build && pnpm --filter @examples/orpc dev"
