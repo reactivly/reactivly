@@ -1,9 +1,18 @@
 name: CI
 
 on:
-  # Every branch (pull requests from this repo are covered by their branch push)
+  # main, and pull requests into it: each commit is checked once, not once per branch holding it.
+  # (The version pull request is opened with the workflow token, so it triggers no run; the
+  # Release workflow runs every check before publishing.)
   push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+# A newer push to the same pull request cancels its running checks.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
