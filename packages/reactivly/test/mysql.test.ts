@@ -32,6 +32,9 @@ const listeners: MysqlListener[] = [];
 
 beforeAll(async () => {
   server = await createDB({ version: "8.4.x", dbName: "app", logLevel: "ERROR", xEnabled: "OFF" });
+  // In GitHub Actions, an annotation says which MySQL ran (the runner image may already have one).
+  if (process.env.GITHUB_ACTIONS)
+    console.log(`::notice title=MySQL tests::MySQL ${server.mysql.version}${server.mysql.versionIsInstalledOnSystem ? " (installed on the runner)" : " (downloaded)"}`);
   app = mysql.createPool({ ...connection(), connectionLimit: 8 });
 }, 600_000);
 afterAll(async () => {
