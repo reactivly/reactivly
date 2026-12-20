@@ -25,10 +25,19 @@ export interface ChannelHooks {
   stop(name: string): void | Promise<unknown>;
 }
 
+export interface ChannelsOptions {
+  /**
+   * Groups notifications: the first one opens a window of this many ms, and each channel
+   * notified during it re-runs its readers once, at the end. The window does not move, so a
+   * steady stream still flushes every `batch` ms. 0 (the default) notifies immediately.
+   */
+  batch?: number;
+}
+
 export interface Channels {
   /** A lazy accessor counting the changes on `name`; observed only while read. */
   channel(name: string): Accessor<number>;
-  /** Records a change on `name`: its readers re-run. Ignored when nobody reads it. */
+  /** Records a change on `name`: its readers re-run (after the batch window). Ignored when nobody reads it. */
   notify(name: string): void;
   /** Sends an error to every reader. */
   fail(err: unknown): void;
@@ -42,9 +51,26 @@ export interface Channels {
  * Named change counters as lazy Solid accessors. Solid counts the readers: `start` runs
  * when a channel gets its first reader, `stop` after the last one leaves.
  */
-export function createChannels(hooks: ChannelHooks): Channels {
+export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {}): Channels {
+  const { batch = 0 } = options;
   const sinks = new Map<string, { bump(): void; fail(err: unknown): void }>();
   const accessors = new Map<string, Accessor<number>>();
+  const pending = new Set<string>();
+  let window: ReturnType<typeof setTimeout> | undefined;
+
+  const flushPending = () => {
+    window = undefined;
+    const names = [...pending];
+    pending.clear();
+    for (const name of names) sinks.get(name)?.bump();
+  };
+
+  const notify = (name: string) => {
+    if (!sinks.has(name)) return;
+    if (batch <= 0) return sinks.get(name)!.bump();
+    pending.add(name);
+    window ??= setTimeout(flushPending, batch);
+  };
 
   const channel = (name: string): Accessor<number> => {
     let accessor = accessors.get(name);
@@ -76,10 +102,15 @@ export function createChannels(hooks: ChannelHooks): Channels {
 
   return {
     channel,
-    notify: (name) => sinks.get(name)?.bump(),
+    notify,
     fail: (err) => sinks.forEach((sink) => sink.fail(err)),
     active: () => [...sinks.keys()],
-    clear: () => sinks.clear(),
+    clear: () => {
+      clearTimeout(window);
+      window = undefined;
+      pending.clear();
+      sinks.clear();
+    },
   };
 }
 

@@ -186,6 +186,10 @@ await listener.close();
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.
 
+Notifications are grouped: the first one opens a `batch` window (default 10 ms) and each channel notified during it
+re-runs its readers once, at the end. A statement touching many rows, or a burst of writes, re-runs readers once.
+The window does not move, so a steady stream still refreshes every `batch` ms. `batch: 0` re-runs on every notification.
+
 ### `watchFile(path, options?)` — `@reactivly/core/fs`
 
 The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by

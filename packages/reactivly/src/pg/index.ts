@@ -20,10 +20,18 @@ export interface ListenClient {
   end(): Promise<void>;
 }
 
-export type PgListenerConfig =
+export type PgListenerConfig = (
   | { connectionString: string }
   /** A dedicated client: LISTEN holds the connection, do not take it from a pool. */
-  | { client: ListenClient };
+  | { client: ListenClient }
+) & {
+  /**
+   * Groups notifications, in ms: a burst of NOTIFY on a channel (one per statement) re-runs its
+   * readers once. The window opens on the first notification and does not move. Defaults to 10;
+   * 0 re-runs on every notification.
+   */
+  batch?: number;
+};
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
 export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
@@ -80,10 +88,13 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     return connecting;
   };
 
-  const channels = createChannels({
-    start: (name) => ensureConnected().then(() => client.query(`LISTEN ${quoteIdent(name)}`)),
-    stop: (name) => ensureConnected().then(() => client.query(`UNLISTEN ${quoteIdent(name)}`)),
-  });
+  const channels = createChannels(
+    {
+      start: (name) => ensureConnected().then(() => client.query(`LISTEN ${quoteIdent(name)}`)),
+      stop: (name) => ensureConnected().then(() => client.query(`UNLISTEN ${quoteIdent(name)}`)),
+    },
+    { batch: config.batch ?? 10 }
+  );
 
   return {
     table: (table) => tableAccessor(table, channels.channel(channelFor(table))),

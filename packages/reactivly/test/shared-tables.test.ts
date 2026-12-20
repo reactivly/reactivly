@@ -3,7 +3,7 @@ import { pgTable, serial } from "drizzle-orm/pg-core";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { live, type LiveState } from "../src/index.js";
 import { createChannels, quoteIdent, quoteLiteral, tableAccessor, tableName } from "../src/shared/tables.js";
-import { settle } from "./helpers/time.js";
+import { settle, tick } from "./helpers/time.js";
 
 /** Reads `fn` through live() until the returned stop() is called. */
 function observe<T>(fn: () => T) {
@@ -98,6 +98,27 @@ describe("createChannels", () => {
     expect(ok.states.at(-1)).toMatchObject({ status: "error", error: { message: "connection lost" } });
     await ok.stop();
     await broken.stop();
+  });
+
+  it("batch: a window that does not move, so a steady stream still flushes", async () => {
+    const channels = createChannels({ start: () => {}, stop: () => {} }, { batch: 200 });
+    const reads = observe(channels.channel("items"));
+    await settle();
+    // A notification every ~20 ms for 1 s: with a moving (debounce) window nothing would flush.
+    const start = Date.now();
+    let notifications = 0;
+    while (Date.now() - start < 1000) {
+      channels.notify("items");
+      notifications++;
+      await tick(20);
+    }
+    const elapsed = Date.now() - start;
+    await settle(300);
+    const flushes = reads.states.length - 1;
+    expect(flushes).toBeGreaterThanOrEqual(3); // the stream keeps flushing
+    expect(flushes).toBeLessThanOrEqual(Math.ceil(elapsed / 200) + 1); // at most one per window
+    expect(flushes).toBeLessThan(notifications / 2);
+    await reads.stop();
   });
 
   it("tableAccessor() returns the table and tracks its channel", async () => {
