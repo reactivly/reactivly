@@ -277,6 +277,14 @@ Everything else is plain Solid:
 1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works.
 2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
 
+## Under load
+
+[bench/](bench/README.md) measures the database → server part with up to 10,000 subscriptions. In short:
+a query shared by every client costs one query per write whatever the number of clients, and about
+7–25 KB of heap per subscription. A query per client must not be invalidated by the whole table: every
+write would re-run every client's query. Give it its own channel (`listener.channel`, notified per key by
+a row trigger), and it costs one query per write too.
+
 ## Package layout
 
 One package, split into sub-paths. You only load what you import:
@@ -311,6 +319,7 @@ pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
 pnpm test            # Solid contract tests, live, sessions, pg, sqlite, mysql and fs (downloads MySQL once)
+pnpm --filter @reactivly/bench load   # load test, see bench/README.md
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 

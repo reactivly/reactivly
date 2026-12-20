@@ -140,3 +140,5 @@ dist
 # Copied from the root at pack time
 packages/reactivly/README.md
 packages/reactivly/LICENSE
+bench/.pgdata
+bench/results.json

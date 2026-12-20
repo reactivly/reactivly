@@ -9,7 +9,7 @@ const restrict = (patterns) => ({
 });
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "examples/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "examples/**", "bench/**"] },
   ...tseslint.configs.recommended,
   {
     files: ["packages/reactivly/src/**/*.ts"],
