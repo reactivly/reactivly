@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { createProjection, createSignal } from "@solidjs/signals";
 import { live, type LiveState, type LiveUpdate } from "../src/index.js";
 import { diffList } from "../src/core/patch.js";
@@ -312,5 +312,32 @@ describe("live with key", () => {
     await settle();
     expect((await gen.next()).value).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
     await gen.return();
+  });
+
+  it("a row mutated in place is still sent as updated", async () => {
+    const [list, setList] = createSignal<Row[]>(rows(1, 2, 3));
+    const gen = live(list, { key: "id" });
+    let state: LiveState<Row[]> | undefined;
+    // Through JSON, as a transport sends it: the client never shares the server's objects.
+    const wire = (u: unknown) => JSON.parse(JSON.stringify(u)) as LiveUpdate<Row[]>;
+    const next = async () => (state = applyLiveUpdate(state, wire((await gen.next()).value)));
+    await next();
+    setList((prev) => {
+      prev[0]!.name = "new"; // same row object, new array
+      return [...prev];
+    });
+    await settle();
+    await next();
+    expect(state).toEqual({ status: "ready", value: [row(1, "new"), row(2), row(3)], refreshing: false });
+    await gen.return();
+  });
+
+  it("options with a widened key are a type error, not a whole-state stream", () => {
+    const [list] = createSignal<Row[]>(rows(1));
+    const options = { signal: new AbortController().signal, key: "id" as string };
+    // @ts-expect-error a `string` key is neither a key of Row nor absent
+    void live(list, options);
+    expectTypeOf(live(list, { key: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
+    expectTypeOf(live(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
   });
 });

@@ -49,6 +49,15 @@ function read<T>(fn: () => T): T {
   return isObject(value) ? (snapshot(value) as T) : value;
 }
 
+/** A deep copy, or `undefined` if the value cannot be copied (the next value is then sent whole). */
+function copy<T>(value: T): { value: T } | undefined {
+  try {
+    return { value: structuredClone(value) };
+  } catch {
+    return undefined;
+  }
+}
+
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
   if (a.status === "ready" && b.status === "ready")
@@ -81,7 +90,8 @@ export function live<T>(
 ): AsyncGenerator<LiveUpdate<T>, void, undefined>;
 export function live<T>(
   fn: () => T,
-  options?: LiveOptions
+  // `key?: undefined`: options holding a `key` widened to `string` must not land here.
+  options?: LiveOptions & { key?: undefined }
 ): AsyncGenerator<LiveState<T>, void, undefined>;
 export async function* live<T>(
   fn: () => T,
@@ -152,11 +162,12 @@ export async function* live<T>(
   });
 
   // With `key`: the value the consumer has, the base of the next patch. Computed here, for
-  // the states actually sent, since a slow consumer skips some.
+  // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
+  // signal can be mutated in place later, and the base must stay what was sent.
   let sent: { value: T } | undefined;
   const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> => {
     const base = sent;
-    sent = state.status !== "loading" && "value" in state ? { value: state.value as T } : undefined;
+    sent = state.status !== "loading" && "value" in state ? copy(state.value as T) : undefined;
     if (state.status !== "ready" || !base) return state;
     const patch = diffList<never>(base.value, state.value, key);
     return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;

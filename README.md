@@ -194,6 +194,9 @@ never from a "latest value" (`useSubscription().data`, `experimental_liveOptions
 one between two renders. On 1,000 rows, a change of a few rows sends a few hundred bytes instead
 of 245 KB ([bench](bench/README.md#patches)).
 
+To turn on `key` for a procedure that clients already use, ship the clients that apply updates first:
+a client that reads whole states only shows the first list, then breaks on the first patch.
+
 ## API
 
 ### `live(fn, options?)` — `@reactivly/core`
@@ -226,7 +229,7 @@ interface LivePatch<Row> {
 
 - A patch applies to the last value the client received (from a `ready` state, or the value kept by an `error`). It is computed against what was actually sent to this subscriber, so states skipped for a slow consumer do not matter.
 - Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list). Loading and error states are sent as they are.
-- Rows are compared by reference, then by content (plain objects, arrays, dates). A keyed `createProjection` keeps the reference of unchanged rows, so only changed rows are compared; rows read again from a database (a live query) are compared by content, which costs about what serializing the list would.
+- Rows are compared by content (plain objects, arrays, dates), against a copy of what was sent: a row mutated in place is still seen as changed. It works the same for a keyed `createProjection` and for rows read again from a database (a live query). Cost: a few ms per update of 1,000 rows (copy and comparison).
 - Plain JSON: works over tRPC and oRPC, WebSocket and SSE. A `refreshing` state with an unchanged list is an empty patch.
 
 ### `applyLiveUpdate(prev, update)`, `applyPatch(list, patch)`, `liveStates(updates)` — `@reactivly/core/client`

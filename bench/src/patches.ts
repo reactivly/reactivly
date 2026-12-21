@@ -45,7 +45,12 @@ const changes: Record<string, Change> = {
   "update 1 row": (rows, i) => rows.map((p, j) => (j === i % rows.length ? touch(p, i) : p)),
   "insert 1 row": (rows) => [post(), ...rows.slice(0, -1)], // newest first, fixed page size
   "delete 1 row": (rows, i) => [...rows.slice(0, i % rows.length), ...rows.slice((i % rows.length) + 1), post()],
-  "update 10 rows": (rows, i) => rows.map((p, j) => ((j + i) % (rows.length / 10) ? p : touch(p, i))),
+  "update 10 rows": (rows, i) => {
+    // min(10, length) distinct rows, spread over the list
+    const step = Math.max(1, Math.floor(rows.length / 10));
+    const picked = new Set(Array.from({ length: Math.min(10, rows.length) }, (_, k) => (i + k * step) % rows.length));
+    return rows.map((p, j) => (picked.has(j) ? touch(p, i) : p));
+  },
   "move 1 row to the top": (rows, i) => {
     const j = (i * 7) % rows.length;
     return [touch(rows[j]!, i), ...rows.slice(0, j), ...rows.slice(j + 1)];

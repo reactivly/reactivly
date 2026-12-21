@@ -46,9 +46,8 @@ function keysOf(list: readonly unknown[], key: string): LiveKey[] | undefined {
  * lists, a row without a unique string or number key, or a patch that would carry as many rows
  * as the list itself.
  *
- * Rows are compared by reference first: a keyed projection keeps the reference of unchanged
- * rows, so only the rows it changed are compared by content. Rows read again from a database
- * are all new objects, compared by content.
+ * Rows are compared by content (a same reference is equal at once). `live` keeps a copy of
+ * what it sent as `prev`, so a row mutated in place is still seen as changed.
  */
 export function diffList<Row>(prev: unknown, next: unknown, key: string): LivePatch<Row> | undefined {
   if (!Array.isArray(prev) || !Array.isArray(next)) return undefined;

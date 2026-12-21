@@ -163,7 +163,7 @@ single query.
 `src/patches.ts` (no database, a few seconds per line): what `live(fn, { key: "id" })` sends against whole
 values, for a list of 1,000 posts (245 KB of JSON: title, author, status, tags, dates), 20 updates per
 change. `projection`: a keyed `createProjection` (unchanged rows keep their reference); `fresh rows`:
-new objects each time, as a query returns them (rows compared by content).
+new objects each time, as a query returns them.
 
 ```bash
 pnpm --filter @reactivly/bench patches [rows] [updates]
@@ -171,26 +171,28 @@ pnpm --filter @reactivly/bench patches [rows] [updates]
 
 | change                | read       | whole value | patch  | saved | server time per update (whole / patch) |
 | --------------------- | ---------- | ----------- | ------ | ----- | -------------------------------------- |
-| update 1 row          | projection | 244.6 KB    | 317 B  | 99.9% | 51 / 47 ms                             |
-| update 1 row          | fresh rows | 244.6 KB    | 317 B  | 99.9% | 11.5 / 13.6 ms                         |
-| insert 1 row          | projection | 244.6 KB    | 340 B  | 99.9% | 327 / 383 ms                           |
-| insert 1 row          | fresh rows | 244.6 KB    | 340 B  | 99.9% | 9.3 / 11.7 ms                          |
-| delete 1 row          | projection | 244.7 KB    | 341 B  | 99.9% | 364 / 357 ms                           |
-| delete 1 row          | fresh rows | 244.7 KB    | 341 B  | 99.9% | 8.9 / 10.4 ms                          |
-| update 10 rows        | projection | 244.6 KB    | 2.5 KB | 99.0% | 33 / 39 ms                             |
-| update 10 rows        | fresh rows | 244.6 KB    | 2.5 KB | 99.0% | 7.7 / 7.7 ms                           |
-| move 1 row to the top | projection | 244.6 KB    | 4.1 KB | 98.3% | 28 / 29 ms                             |
-| move 1 row to the top | fresh rows | 244.6 KB    | 4.1 KB | 98.3% | 5.5 / 7.4 ms                           |
-| reverse the order     | projection | 244.6 KB    | 3.9 KB | 98.4% | 189 / 324 ms                           |
-| reverse the order     | fresh rows | 244.6 KB    | 3.9 KB | 98.4% | 8.6 / 7.7 ms                           |
+| update 1 row          | projection | 244.6 KB    | 317 B  | 99.9% | 21 / 28 ms                             |
+| update 1 row          | fresh rows | 244.6 KB    | 317 B  | 99.9% | 3.8 / 8.7 ms                           |
+| insert 1 row          | projection | 244.6 KB    | 340 B  | 99.9% | 170 / 173 ms                           |
+| insert 1 row          | fresh rows | 244.6 KB    | 340 B  | 99.9% | 3.9 / 7.2 ms                           |
+| delete 1 row          | projection | 244.7 KB    | 341 B  | 99.9% | 170 / 198 ms                           |
+| delete 1 row          | fresh rows | 244.7 KB    | 341 B  | 99.9% | 4.6 / 8.7 ms                           |
+| update 10 rows        | projection | 244.6 KB    | 2.5 KB | 99.0% | 22 / 30 ms                             |
+| update 10 rows        | fresh rows | 244.6 KB    | 2.5 KB | 99.0% | 4.1 / 6.7 ms                           |
+| move 1 row to the top | projection | 244.6 KB    | 4.1 KB | 98.3% | 19 / 21 ms                             |
+| move 1 row to the top | fresh rows | 244.6 KB    | 4.1 KB | 98.3% | 4.3 / 7.8 ms                           |
+| reverse the order     | projection | 244.6 KB    | 3.9 KB | 98.4% | 162 / 150 ms                           |
+| reverse the order     | fresh rows | 244.6 KB    | 3.9 KB | 98.4% | 4.6 / 7.0 ms                           |
 
 Same machine, December 2026. Server time includes reading the value (projection: `deep` and
-`snapshot`) and `JSON.stringify`, single runs: expect noise of a few ms.
+`snapshot`), `JSON.stringify` and, with patches, the copy of what was sent and the comparison
+of rows by content. Single runs: expect noise of a few ms.
 
 **Patches cut what goes on the wire by 98 to 99.9%** as long as few rows change, whatever the
 reading. A reordering sends the keys of the whole list (about 4 KB here for 1,000 numeric ids).
-**The server spends about the same time**: comparing rows by content costs about what
-serializing the whole list saved. **Keyed projections are costly here** (30 to 360 ms per
-update of 1,000 rows, against 5 to 12 ms for fresh rows): Solid's reconciliation, deep
+**The server spends a few ms more** (3 to 5 ms per update of 1,000 rows): `live` keeps a deep copy of
+what it sent, so that rows mutated in place are still seen as changed, and compares every row by
+content. **Keyed projections are costly here** (20 to 200 ms per update of 1,000 rows, against
+4 to 9 ms for fresh rows): Solid's reconciliation, deep
 tracking and snapshot, not the patch. For a list read from a database, `createLiveQuery` with
 `key` on `live` gives the same patches without a projection.
