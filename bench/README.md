@@ -29,6 +29,7 @@ owner _i_ mod _groups_). Default: one per client.
 | `gated`        | `per-client`, a reader not re-run while its query is in flight                                                                                                         | at most 1 query in flight per client                                                                       |
 | `sync`         | No async memo: an effect runs the client's query outside Solid, one at a time (changes that arrive meanwhile make one more run), and writes the rows to a plain signal | at most 1 query in flight per client                                                                       |
 | `sync-grouped` | `sync`, with identical queries sharing one run                                                                                                                         | at most 1 query in flight per distinct parameter                                                           |
+| `live-query`   | `createLiveQuery` from the library, declared at module level and read with the client's owner (what `sync-grouped` prototyped)                                         | at most 1 query in flight per distinct parameter                                                           |
 
 `solid-async.ts` is the same comparison without a database: N async memos invalidated together,
 each compute waiting 2 ms, against effects writing to plain signals.
@@ -91,6 +92,30 @@ embedded, 15 s per run, December 2026.
 | sync-grouped | 1000 (20 groups)  | 72/s   | 1190 ms  | 364       | 5.1           | 18181     | 100%   | 38 / 82 / 109 ms        | 89 ms    | 63%  | 91 ms    | 10        | 20.3 / 19.7 MB            | 141.7 MB  | 9.8 KB      | 0      |
 | sync-grouped | 10000 (20 groups) | 10/s   | 2053 ms  | 101       | 10.3          | 50670     | 100%   | 181 / 377 / 398 ms      | 71 ms    | 113% | 308 ms   | 10        | 93.7 / 95.3 MB            | 508.4 MB  | 8.5 KB      | 0      |
 | sync-grouped | 10000 (20 groups) | 99/s   | 1189 ms  | 128       | 1.3           | 63584     | 100%   | 147 / 263 / 308 ms      | 318 ms   | 117% | 214 ms   | 10        | 93.7 / 98.7 MB            | 291.9 MB  | 8.5 KB      | 0      |
+
+### `createLiveQuery`
+
+The library's primitive, built from the prototypes above. Same columns.
+
+undefined
+
+# Load test: database → server
+
+| live-query | 1000 (20 groups) | 10/s | 763 ms | 198 | 20 | 9905 | 100% | 28 / 45 / 61 ms | 67 ms | 28% | 28 ms | 10 | 19.6 / 20.3 MB | 132.1 MB | 9.1 KB | 0 |
+| live-query | 1000 (20 groups) | 100/s | 945 ms | 626 | 6.3 | 31280 | 100% | 24 / 47 / 65 ms | 67 ms | 53% | 31 ms | 10 | 19.6 / 20.3 MB | 135.6 MB | 9.1 KB | 0 |
+| live-query | 10000 (20 groups) | 10/s | 2046 ms | 123 | 12.5 | 61360 | 100% | 143 / 280 / 484 ms | 245 ms | 98% | 213 ms | 10 | 84.9 / 85.5 MB | 372.1 MB | 7.6 KB | 0 |
+| live-query | 10000 (20 groups) | 98/s | 1953 ms | 97 | 1 | 47972 | 100% | 207 / 580 / 728 ms | 103 ms | 99% | 546 ms | 10 | 84.8 / 85.5 MB | 340 MB | 7.6 KB | 0 |
+| live-query | 1000 | 10/s | 1647 ms | 7886 | 798.1 | 7820 | 100% | 63 / 148 / 181 ms | 268 ms | 116% | 16 ms | 990 | 23.3 / 24.3 MB | 147.2 MB | 12.9 KB | 0 |
+| live-query | 1000 | 99/s | 890 ms | 6015 | 60.9 | 5949 | 100% | 88 / 237 / 328 ms | 636 ms | 105% | 20 ms | 990 | 23.3 / 24.7 MB | 141 MB | 12.9 KB | 0 |
+| live-query | 10000 | 10/s | 35478 ms | 7549 | 762.6 | 6885 | 100% | 668 / 1417 / 1580 ms | 3006 ms | 115% | 17 ms | 9990 | 119 / 135.1 MB | 660.9 MB | 11.1 KB | 0 |
+| live-query | 10000 | 100/s | 30694 ms | 8117 | 81.4 | 7452 | 100% | 651 / 1403 / 1621 ms | 2831 ms | 116% | 16 ms | 9990 | 119 / 135 MB | 660.5 MB | 11.1 KB | 0 |
+
+Every client is served in every run. With 20 distinct parameters, 10,000 clients cost 1 to 13
+queries per write, 140 to 210 ms latency at the median, 85 MB of heap. With one parameter per
+client, the database is the limit (about 8,000 queries/s) but every client is served, 650 ms at the
+median at 10,000 clients, against nothing delivered with async memos. One cost remains: 10,000
+queries waiting for their _first_ value at the same time take 30 to 35 s to connect (Solid holds
+pending first values together, as it holds async memos); with 20 distinct parameters, 2 s.
 
 ## Reading
 

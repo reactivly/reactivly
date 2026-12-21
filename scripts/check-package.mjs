@@ -30,7 +30,7 @@ const step = (name, fn) => {
 // Forbidden bare specifiers per entry (relative imports are followed).
 const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process)(\/|$)/;
 const rules = {
-  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|react|vue|shared)\//] },
+  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|eslint|react|vue|shared)\//] },
   // pg, sqlite and mysql may use the adapters' shared code (dist/shared), which only depends on Solid.
   "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|mysql|react|vue|core)\//] },
   // sqlite takes a query function: no driver, no peer.
@@ -39,6 +39,8 @@ const rules = {
   "./mysql": { forbid: [NODE, /^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^mysql2/, /^@vlasky\/zongji/], files: [/\/(pg|fs|sqlite|react|vue|core)\//] },
   "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue|shared)\//] },
   "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
+  // The ESLint plugin imports nothing.
+  "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|react|vue|shared)\//] },
   "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|sqlite|mysql|react|core|shared)\//] },
 };
 
@@ -102,6 +104,8 @@ try {
        import { watchFile } from "${pkg.name}/fs";
        import { createSqliteListener } from "${pkg.name}/sqlite";
        import { createMysqlListener } from "${pkg.name}/mysql";
+       import reactivly from "${pkg.name}/eslint";
+       if (typeof reactivly.configs.recommended !== "object") throw new Error("bad eslint plugin");
        if ([live, watchFile, createSqliteListener, createMysqlListener].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }

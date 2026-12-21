@@ -417,6 +417,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(mysql2@3.27.0(@types/node@24.19.5))(pg@8.23.1)
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(supports-color@11.0.0)
       mysql-memory-server:
         specifier: ^1.18.0
         version: 1.18.0

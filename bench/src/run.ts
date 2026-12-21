@@ -25,7 +25,7 @@ const [scenarioArg, clientsArg, writesArg, secondsArg, groupsArg] =
   process.argv.slice(2);
 const scenarios = list(
   scenarioArg,
-  ["shared", "per-client", "sync", "sync-grouped"] as const,
+  ["shared", "per-client", "live-query"] as const,
   (s) => s as ScenarioConfig["scenario"],
 );
 const clientCounts = list(clientsArg, [100, 1_000, 10_000], Number);

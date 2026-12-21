@@ -11,6 +11,9 @@
 // - "gated": automatic debounce. A reader is not re-run while its query is in flight; the
 //   changes that arrive meanwhile make one re-run, as soon as it returns.
 // - "grouped-gated": both.
+// - "live-query": `createLiveQuery` from the library, declared at module level: one query per
+//   distinct owner, shared by its readers, never dropped, changes merged (what sync-grouped
+//   prototyped).
 // - "sync", "sync-grouped": no async memo. Solid 2 holds the values of the async memos invalidated
 //   together until all of them settle (one "lane"), at a cost that grows faster than their number:
 //   with many readers, nothing is delivered. Here an effect runs the query outside Solid, one at a
@@ -27,7 +30,7 @@ import {
   type Accessor,
 } from "@solidjs/signals";
 import pg from "pg";
-import { live } from "@reactivly/core";
+import { createLiveQuery, live } from "@reactivly/core";
 import { channelFor, createPgListener } from "@reactivly/core/pg";
 
 export interface ScenarioConfig {
@@ -40,7 +43,8 @@ export interface ScenarioConfig {
     | "gated"
     | "grouped-gated"
     | "sync"
-    | "sync-grouped";
+    | "sync-grouped"
+    | "live-query";
   clients: number;
   groups: number;
   writes: number; // per second
@@ -196,7 +200,14 @@ function syncReader(
   });
 }
 
+/** The library's live query: declared once, read by every client with its owner. */
+const itemsOf = createLiveQuery(async (owner: number) => {
+  items$(); // the table, read before the first await
+  return query(QUERY, [owner]);
+});
+
 function perClient(owner: number, mode: ScenarioConfig["scenario"]) {
+  if (mode === "live-query") return () => itemsOf(owner);
   if (mode === "sync" || mode === "sync-grouped")
     return syncReader(owner, mode === "sync-grouped") as Accessor<Row[]>;
   return createRoot(() => {

@@ -42,7 +42,7 @@ export const router = {
 
   // Session state × database
   posts: base.handler(async function* ({ context, signal }) {
-    yield* live(() => context.session.posts, { signal });
+    yield* live(context.session.posts, { signal });
   }),
   setMinLength: base
     .input(z.object({ value: z.number().int().min(0).max(20) }))

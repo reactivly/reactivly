@@ -7,6 +7,7 @@ import {
   isPending,
   snapshot,
 } from "@solidjs/signals";
+import { withWaiting } from "./waiting.js";
 
 /** Serializable error sent to the client. */
 export interface LiveError {
@@ -94,11 +95,19 @@ export async function* live<T>(
   };
   signal?.addEventListener("abort", stop, { once: true });
 
+  // A read of a live query for arguments not loaded yet: Solid keeps showing the previous
+  // value without calling it pending. Report it as refreshing, as for a pending async memo.
+  const onWaiting = () => {
+    if (lastValue && (next ?? last)?.status === "ready")
+      push({ status: "ready", value: lastValue.value, refreshing: true });
+  };
+  const tracked = () => withWaiting(onWaiting, fn);
+
   const dispose = createRoot((dispose) => {
     const loading = createLoadingBoundary(
       (): LiveState<T> => {
-        const value = read(fn);
-        return { status: "ready", value, refreshing: isPending(() => track(fn)) };
+        const value = read(tracked);
+        return { status: "ready", value, refreshing: isPending(() => track(tracked)) };
       },
       (): LiveState<T> => ({ status: "loading" })
     );

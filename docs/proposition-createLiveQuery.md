@@ -1,7 +1,6 @@
 # Proposition : `createLiveQuery`, un lecteur de requêtes live sans memo async
 
-Statut : proposition, décembre 2026. Mesures : [`bench/README.md`](../bench/README.md), branche
-`bench-load`.
+Statut : implémentée (branche `live-query`), décembre 2026. Mesures : [`bench/README.md`](../bench/README.md).
 
 ## Pourquoi
 
@@ -130,7 +129,7 @@ l'utilisateur. Si un cas réel demande de voir les relances dues aux écritures,
 
 **Durée de vie.** Une requête (une valeur d'arguments) démarre à sa première lecture et est
 libérée quand son dernier lecteur part, via l'option `unobserved` des signaux de Solid 2
-(vérifié). Son exécution en cours est alors annulée par `onCleanup`. Une exécution n'est jamais
+(vérifié). Le résultat d'une exécution encore en cours est alors ignoré (la fonction ne reçoit pas de signal d'annulation : `onCleanup` dans la partie suivie serait déclenché à chaque changement, ce qui annulerait l'exécution que la règle garantit). Une exécution n'est jamais
 abandonnée pour une plus récente : c'est ce qui garantit les envois.
 
 **Arguments.** Ils servent de clé : nombres, chaînes, booléens, `null`, tableaux et objets simples,

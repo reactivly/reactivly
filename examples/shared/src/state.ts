@@ -1,11 +1,10 @@
 // Server state, written with Solid primitives only. Reactivly adds the pg and fs sources.
-import { createMemo, createProjection, createRoot, createSignal, onCleanup } from "@solidjs/signals";
+import { createRoot, createSignal } from "@solidjs/signals";
 import { asc, count, eq, sql } from "drizzle-orm";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { watchFile } from "@reactivly/core/fs";
 import { createPgListener } from "@reactivly/core/pg";
-import { createSessions } from "@reactivly/core";
+import { createLiveQuery, createSessions } from "@reactivly/core";
 import { DATABASE_URL, db, items, type Item } from "./db.js";
 
 /* ---------- Global: module level, shared by every client ---------- */
@@ -19,14 +18,24 @@ const listener = createPgListener({ connectionString: DATABASE_URL });
 const items$ = listener.table(items);
 
 /** Computed once for all clients, only while someone reads it. */
-export const itemCount = createMemo(
-  async () => {
-    const table = items$();
-    const [row] = await db.select({ n: count() }).from(table);
-    return row?.n ?? 0;
-  },
-  { lazy: true }
-);
+export const itemCount = createLiveQuery(async () => {
+  const table = items$(); // read before the first await: tracked
+  const [row] = await db.select({ n: count() }).from(table);
+  return row?.n ?? 0;
+});
+
+/**
+ * Items of at least `min` characters. Declared at module level: every client reading the same
+ * `min` shares one query, re-run once per change of the table.
+ */
+export const postsByLength = createLiveQuery(async (min: number) => {
+  const table = items$();
+  return db
+    .select()
+    .from(table)
+    .where(sql`length(${table.name}) >= ${min}`)
+    .orderBy(asc(table.id));
+});
 
 export const addItem = (name: string) => db.insert(items).values({ name });
 export const deleteItem = (id: number) => db.delete(items).where(eq(items.id, id));
@@ -38,25 +47,8 @@ export function createSession() {
     const [user, setUser] = createSignal<string | null>(null);
     const [minLength, setMinLength] = createSignal(0);
 
-    /** Items of at least `minLength` characters, reconciled by id. */
-    const posts = createProjection<Item[]>(
-      async () => {
-        // Tracked reads first: reads after an `await` are not tracked.
-        const min = minLength();
-        const table = items$();
-        // Debounce: a newer run aborts this one while it waits.
-        const ctrl = new AbortController();
-        onCleanup(() => ctrl.abort());
-        await sleep(150, undefined, { signal: ctrl.signal });
-        return db
-          .select()
-          .from(table)
-          .where(sql`length(${table.name}) >= ${min}`)
-          .orderBy(asc(table.id));
-      },
-      [],
-      { key: "id" }
-    );
+    /** This client's posts: the shared query for its own filter. */
+    const posts = () => postsByLength(minLength());
 
     return { user, setUser, minLength, setMinLength, posts, dispose };
   });
