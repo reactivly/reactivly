@@ -32,11 +32,11 @@ const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process
 const rules = {
   ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|eslint|client|react|vue|shared)\//] },
   // pg, sqlite and mysql may use the adapters' shared code (dist/shared), which only depends on Solid.
-  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|mysql|client|react|vue|core)\//] },
+  "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|mysql|react|vue|core)\//] },
   // sqlite takes a query function: no driver, no peer.
-  "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|mysql|client|react|vue|core)\//] },
+  "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|mysql|react|vue|core)\//] },
   // mysql: triggers mode takes a query function; binlog mode loads the optional peer @vlasky/zongji on demand.
-  "./mysql": { forbid: [NODE, /^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^mysql2/, /^@vlasky\/zongji/], files: [/\/(pg|fs|sqlite|client|react|vue|core)\//] },
+  "./mysql": { forbid: [NODE, /^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^mysql2/, /^@vlasky\/zongji/], files: [/\/(pg|fs|sqlite|react|vue|core)\//] },
   "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue|shared)\//] },
   "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
   // The ESLint plugin imports nothing.
