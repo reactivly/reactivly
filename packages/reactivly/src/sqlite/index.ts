@@ -39,7 +39,11 @@ export interface SqliteListenerConfig {
   query(sql: string): unknown[] | Promise<unknown[]>;
   /** Defaults to `"triggers"`. */
   mode?: SqliteListenerMode;
-  /** Checks for commits at least this often, in ms, in case file events are missed. Defaults to 1000. */
+  /**
+   * Checks for commits at least this often, in ms, in case file events are missed. Defaults to
+   * 1000. A failed check (database locked, file replaced…) reaches the readers with their last
+   * value, and the checks go on: the first one that succeeds re-runs every reader.
+   */
   interval?: number;
   /** Groups the file events of a burst of commits into one check, in ms. Defaults to 10. */
   debounce?: number;
@@ -99,6 +103,8 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
   let checking: Promise<void> | undefined;
   let again = false;
   let generation = 0;
+  /** A check failed: the readers have the error, the next successful check re-runs them. */
+  let failed = false;
 
   const readCounters = async (tables: string[]) => {
     const rows = (await query(`SELECT tbl, version FROM ${quoteIdent(CHANGES_TABLE)}`)) as {
@@ -112,15 +118,32 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
     return versions;
   };
 
+  const recovered = () => {
+    failed = false;
+    channels.recover();
+  };
+
   const check = async () => {
+    if (!poll) return; // stopped: nothing to check, nothing to watch
     const run = generation;
+    if (!watcher) armWatcher(); // lost with an error: watch again
     const version = firstValue((await query("PRAGMA data_version"))[0]);
-    if (run !== generation || version === dataVersion) return;
+    if (run !== generation || (version === dataVersion && !failed)) return;
     dataVersion = version;
     const tables = channels.active();
-    if (mode === "data_version") return tables.forEach((table) => channels.notify(table));
+    if (mode === "data_version") {
+      if (failed) return recovered();
+      return tables.forEach((table) => channels.notify(table));
+    }
     const versions = await readCounters(tables);
     if (run !== generation) return;
+    if (failed) {
+      // Changes made while failing were not seen: new baselines, and every reader re-runs.
+      for (const table of tables) seen.set(table, versions.get(table)!);
+      // A table read since this check began has no baseline yet: recover on a later check.
+      if (channels.active().some((table) => !seen.has(table))) return;
+      return recovered();
+    }
     for (const table of tables) {
       const v = versions.get(table)!;
       if (seen.get(table) !== v) {
@@ -135,8 +158,13 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
       again = true;
       return;
     }
+    const run = generation;
     checking = check()
-      .catch((err: unknown) => channels.fail(err))
+      .catch((err: unknown) => {
+        if (run !== generation) return; // a check of readers that left
+        failed = true;
+        channels.fail(err);
+      })
       .finally(() => {
         checking = undefined;
         if (again) {
@@ -146,15 +174,25 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
       });
   };
 
-  const startWatching = () => {
-    generation++;
+  const armWatcher = () => {
     // The folder, not the file: the -wal file comes and goes with checkpoints.
-    watcher = watch(dirname(path), (_event, name) => {
+    const w = watch(dirname(path), (_event, name) => {
       if (name !== null && !String(name).startsWith(file)) return;
       clearTimeout(timer);
       timer = setTimeout(requestCheck, debounce);
     });
-    watcher.on("error", (err) => channels.fail(err));
+    w.on("error", (err) => {
+      // Polling goes on; the next check watches again.
+      w.close();
+      if (watcher === w) watcher = undefined;
+      failed = true;
+      channels.fail(err);
+    });
+    watcher = w;
+  };
+
+  const startWatching = () => {
+    generation++;
     poll = setInterval(requestCheck, interval);
     (poll as { unref?: () => void }).unref?.();
   };
@@ -164,17 +202,26 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
     watcher?.close();
     watcher = undefined;
     clearInterval(poll);
+    poll = undefined;
     clearTimeout(timer);
+    again = false;
     dataVersion = undefined;
     seen.clear();
+    failed = false;
   };
 
   const channels = createChannels({
     async start(table) {
-      if (!watcher) startWatching();
-      // Baseline: changes from now on, not those made before the first reader.
-      dataVersion ??= firstValue((await query("PRAGMA data_version"))[0]);
-      if (mode === "triggers") seen.set(table, (await readCounters([table])).get(table)!);
+      if (!poll) startWatching();
+      try {
+        if (!watcher) armWatcher();
+        // Baseline: changes from now on, not those made before the first reader.
+        dataVersion ??= firstValue((await query("PRAGMA data_version"))[0]);
+        if (mode === "triggers") seen.set(table, (await readCounters([table])).get(table)!);
+      } catch (err) {
+        failed = true; // the polling retries; its first success re-runs this reader
+        throw err;
+      }
     },
     stop(table) {
       seen.delete(table);

@@ -8,8 +8,9 @@ import {
   tableName,
   type TableRef,
 } from "../shared/tables.js";
+import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
-export type { TableRef };
+export type { ReconnectOptions, TableRef };
 
 /** The subset of `pg.Client` the listener needs. */
 export interface ListenClient {
@@ -17,13 +18,18 @@ export interface ListenClient {
   query(sql: string): Promise<unknown>;
   on(event: "notification", listener: (msg: { channel: string }) => void): unknown;
   on(event: "error", listener: (err: Error) => void): unknown;
+  // An "end" event, as pg.Client emits when the server closes the connection, is listened to
+  // when the client has one; "error" alone is enough.
   end(): Promise<void>;
 }
 
 export type PgListenerConfig = (
   | { connectionString: string }
-  /** A dedicated client: LISTEN holds the connection, do not take it from a pool. */
-  | { client: ListenClient }
+  /**
+   * A dedicated client: LISTEN holds the connection, do not take it from a pool. Pass a function
+   * creating one to reconnect: a client that lost its connection cannot connect again.
+   */
+  | { client: ListenClient | (() => ListenClient) }
 ) & {
   /**
    * Groups notifications, in ms: a burst of NOTIFY on a channel (one per statement) re-runs its
@@ -31,6 +37,13 @@ export type PgListenerConfig = (
    * 0 re-runs on every notification.
    */
   batch?: number;
+  /**
+   * When the connection is lost, readers get the error with their last value, and the listener
+   * reconnects while someone reads: LISTEN again, then every reader re-runs (notifications sent
+   * while disconnected are lost). Delays between attempts: 250 ms, doubling up to 10 s by
+   * default. `false` gives up at the first loss. Needs `connectionString` or a client function.
+   */
+  reconnect?: ReconnectOptions | false;
 };
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
@@ -74,24 +87,107 @@ export interface PgListener {
   close(): Promise<void>;
 }
 
-/** One dedicated connection, shared by every channel; LISTEN only while observed. */
+/**
+ * One dedicated connection, shared by every channel; LISTEN only while observed. Reconnects when
+ * the connection is lost (see {@link PgListenerConfig.reconnect}).
+ */
 export function createPgListener(config: PgListenerConfig): PgListener {
-  const client: ListenClient =
-    "client" in config ? config.client : new pg.Client({ connectionString: config.connectionString });
-  let connecting: Promise<unknown> | undefined;
+  const given = "client" in config ? config.client : undefined;
+  const makeClient = (): ListenClient =>
+    typeof given === "function"
+      ? given()
+      : (given ?? new pg.Client({ connectionString: (config as { connectionString: string }).connectionString }));
+  // A client instance cannot connect twice: without a way to create one, a lost connection is final.
+  const canReconnect = config.reconnect !== false && typeof given !== "object";
 
-  const ensureConnected = () => {
-    connecting ??= client.connect().then(() => {
-      client.on("notification", (msg) => channels.notify(msg.channel));
-      client.on("error", (err) => channels.fail(err));
-    });
-    return connecting;
+  let client: ListenClient | undefined;
+  let connecting: Promise<ListenClient> | undefined;
+  let lostFor: unknown; // the error that ended the connection for good
+  let closed = false;
+
+  const lost = (c: ListenClient, err: unknown) => {
+    if (closed || client !== c) return;
+    client = undefined;
+    connecting = undefined;
+    c.end().catch(() => {});
+    channels.fail(err);
+    if (canReconnect) {
+      if (channels.active().length > 0) retry.schedule();
+    } else lostFor = err;
   };
+
+  const connect = (): Promise<ListenClient> => {
+    if (connecting) return connecting;
+    const attempt: Promise<ListenClient> = (async () => {
+      if (closed) throw new Error("The PostgreSQL listener is closed");
+      if (lostFor !== undefined) throw lostFor;
+      const c = makeClient();
+      c.on("notification", (msg) => {
+        if (client === c) channels.notify(msg.channel);
+      });
+      c.on("error", (err) => lost(c, err));
+      try {
+        (c.on as (event: string, listener: () => void) => unknown).call(c, "end", () =>
+          lost(c, new Error("The PostgreSQL listener connection ended"))
+        );
+      } catch {
+        // a client without an "end" event reports the loss through "error"
+      }
+      client = c;
+      try {
+        await c.connect();
+      } catch (err) {
+        if (client === c) client = undefined; // a late rejection must not clear a newer client
+        c.end().catch(() => {});
+        throw err;
+      }
+      return c;
+    })().catch((err: unknown) => {
+      if (connecting === attempt) connecting = undefined;
+      throw err;
+    });
+    return (connecting = attempt);
+  };
+
+  /** LISTENs to a channel, unless its last reader left meanwhile (its UNLISTEN may have run first). */
+  const listen = async (c: ListenClient, name: string) => {
+    await c.query(`LISTEN ${quoteIdent(name)}`);
+    if (!channels.active().includes(name)) await c.query(`UNLISTEN ${quoteIdent(name)}`);
+  };
+
+  /** Reconnects, listens to every channel read now, then re-runs every reader. */
+  const retry = createRetry(async () => {
+    if (closed || channels.active().length === 0) return;
+    const c = await connect();
+    // Every channel read when the readers re-run, including those of readers that came meanwhile.
+    const listened = new Set<string>();
+    for (;;) {
+      const todo = channels.active().filter((name) => !listened.has(name));
+      if (todo.length === 0) break;
+      for (const name of todo) {
+        await listen(c, name);
+        listened.add(name);
+      }
+    }
+    // Lost again meanwhile: the readers keep the error, and the next attempt waits longer.
+    if (client !== c) throw new Error("The PostgreSQL listener connection was lost again");
+    channels.recover();
+  }, config.reconnect || {});
 
   const channels = createChannels(
     {
-      start: (name) => ensureConnected().then(() => client.query(`LISTEN ${quoteIdent(name)}`)),
-      stop: (name) => ensureConnected().then(() => client.query(`UNLISTEN ${quoteIdent(name)}`)),
+      async start(name) {
+        try {
+          await listen(await connect(), name);
+        } catch (err) {
+          if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
+          throw err;
+        }
+      },
+      async stop(name) {
+        if (channels.active().length === 0) retry.cancel();
+        if (client) await client.query(`UNLISTEN ${quoteIdent(name)}`);
+      },
     },
     { batch: config.batch ?? 10 }
   );
@@ -100,8 +196,13 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     table: (table) => tableAccessor(table, channels.channel(channelFor(table))),
     channel: channels.channel,
     async close() {
+      closed = true;
+      retry.cancel();
       channels.clear();
-      if (connecting) await client.end();
+      const c = client ?? (await connecting?.catch(() => undefined));
+      client = undefined;
+      connecting = undefined;
+      if (c) await c.end();
     },
   };
 }

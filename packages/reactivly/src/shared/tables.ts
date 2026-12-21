@@ -39,8 +39,16 @@ export interface Channels {
   channel(name: string): Accessor<number>;
   /** Records a change on `name`: its readers re-run (after the batch window). Ignored when nobody reads it. */
   notify(name: string): void;
-  /** Sends an error to every reader. */
+  /**
+   * Sends an error to every reader (the source is down). Readers keep their last value and
+   * recover on the next notification or {@link Channels.recover}.
+   */
   fail(err: unknown): void;
+  /**
+   * The source is back: clears the errors and re-runs every reader, since changes made while it
+   * was down were not notified.
+   */
+  recover(): void;
   /** The channels read right now. */
   active(): string[];
   /** Forgets every reader (the source is closing). */
@@ -54,6 +62,8 @@ export interface Channels {
 export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {}): Channels {
   const { batch = 0 } = options;
   const sinks = new Map<string, { bump(): void; fail(err: unknown): void }>();
+  /** A channel's value: its change count, and the error of a source that is down. */
+  type State = { version: number; error?: { value: unknown } };
   const accessors = new Map<string, Accessor<number>>();
   const pending = new Set<string>();
   let window: ReturnType<typeof setTimeout> | undefined;
@@ -75,12 +85,17 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   const channel = (name: string): Accessor<number> => {
     let accessor = accessors.get(name);
     if (!accessor) {
-      accessor = createMemo(
+      // An error is a state, not the end of the stream (`from` stops after an error): the channel
+      // recovers when the source does.
+      const source = createMemo(
         () =>
-          from<number>((next, error) => {
-            let version = 0;
-            next(version);
-            const sink = { bump: () => next(++version), fail: error };
+          from<State>((next) => {
+            let state: State = { version: 0 };
+            next(state);
+            const sink = {
+              bump: () => next((state = { version: state.version + 1 })),
+              fail: (err: unknown) => next((state = { version: state.version, error: { value: err } })),
+            };
             sinks.set(name, sink);
             Promise.resolve()
               .then(() => hooks.start(name))
@@ -95,6 +110,14 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
           }),
         { lazy: true }
       );
+      accessor = createMemo(
+        () => {
+          const state = source();
+          if (state.error) throw state.error.value;
+          return state.version;
+        },
+        { lazy: true }
+      );
       accessors.set(name, accessor);
     }
     return accessor;
@@ -103,7 +126,20 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   return {
     channel,
     notify,
-    fail: (err) => sinks.forEach((sink) => sink.fail(err)),
+    fail: (err) => {
+      // Notifications batched before the failure must not clear it: only later ones, or recover().
+      clearTimeout(window);
+      window = undefined;
+      pending.clear();
+      sinks.forEach((sink) => sink.fail(err));
+    },
+    recover: () => {
+      // Pending batched notifications are covered by this re-run.
+      clearTimeout(window);
+      window = undefined;
+      pending.clear();
+      sinks.forEach((sink) => sink.bump());
+    },
     active: () => [...sinks.keys()],
     clear: () => {
       clearTimeout(window);

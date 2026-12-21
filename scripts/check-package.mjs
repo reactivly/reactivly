@@ -37,7 +37,7 @@ const rules = {
   "./sqlite": { forbid: [/^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^better-sqlite3/, /^node:sqlite/, /^@libsql/], files: [/\/(pg|fs|mysql|react|vue|core)\//] },
   // mysql: triggers mode takes a query function; binlog mode loads the optional peer @vlasky/zongji on demand.
   "./mysql": { forbid: [NODE, /^pg$/, /^react/, /^vue/, /^drizzle-orm/, /^mysql2/, /^@vlasky\/zongji/], files: [/\/(pg|fs|sqlite|react|vue|core)\//] },
-  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue|shared)\//] },
+  "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue)\//, /\/shared\/tables/] },
   "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
   // The ESLint plugin imports nothing.
   "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|react|vue|shared)\//] },

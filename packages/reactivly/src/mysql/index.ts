@@ -1,7 +1,8 @@
 import type { Accessor } from "@solidjs/signals";
 import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
+import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
-export type { TableRef };
+export type { ReconnectOptions, TableRef };
 
 /** Table holding the change counters written by {@link changesTriggerSql}'s triggers. */
 export const CHANGES_TABLE = "_reactivly_changes";
@@ -47,6 +48,13 @@ export interface MysqlBinlogConfig extends CommonConfig {
    * random id.
    */
   serverId?: number;
+  /**
+   * When the binlog stream fails, readers get the error with their last value, and the listener
+   * opens a new stream while someone reads, then re-runs every reader (the changes made
+   * meanwhile were not read). Delays between attempts: 250 ms, doubling up to 10 s by default.
+   * `false` waits for the next reader instead.
+   */
+  reconnect?: ReconnectOptions | false;
 }
 
 /**
@@ -66,7 +74,10 @@ export interface MysqlTriggersConfig extends CommonConfig {
    * ```
    */
   query(sql: string): Promise<unknown[]>;
-  /** Reads the counters this often, in ms. Defaults to 500. */
+  /**
+   * Reads the counters this often, in ms. Defaults to 500. A failed read reaches the readers
+   * with their last value, and the reads go on: the first one that succeeds re-runs every reader.
+   */
   interval?: number;
 }
 
@@ -153,6 +164,8 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
   /** Tables changed by the transaction being read, notified at its commit. */
   const touched = new Set<string>();
   let reader: Promise<BinlogReader> | undefined;
+  /** A stream was lost: the readers have the error, the next stream to start re-runs them all. */
+  let lost = false;
 
   // The binlog sends the row events of every table; zongji decodes only the tables read now.
   const filters = () => ({
@@ -188,8 +201,9 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
   };
   const stopReader = (closing: Promise<BinlogReader>) => closing.then(dispose, () => {});
 
-  const open = () =>
-    (reader ??= (async () => {
+  const open = (): Promise<BinlogReader> => {
+    if (reader) return reader;
+    const opening: Promise<BinlogReader> = (async () => {
       const { default: ZongJi } = (await import(zongjiModule).catch((err: unknown) => {
         throw new Error('The binlog mode of @reactivly/core/mysql needs "@vlasky/zongji": install it, or use mode "triggers"', { cause: err });
       })) as ZongJiModule;
@@ -207,29 +221,63 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
       z.removeAllListeners("error");
       z.on("binlog", onEvent);
       z.on("error", (err) => {
-        // The stream is gone: readers get the error; the next reader opens a new stream.
+        // The stream is gone: readers get the error, and a new stream opens (see `reconnect`).
         if (reader) stopReader(reader);
         reader = undefined;
         touched.clear();
+        lost = true;
         channels.fail(err);
+        if (config.reconnect !== false && !closed && channels.active().length > 0) retry.schedule();
       });
       return z;
     })().catch((err: unknown) => {
-      reader = undefined;
+      if (reader === opening) reader = undefined; // a late failure must not clear a newer stream
       throw err;
-    }));
+    });
+    return (reader = opening);
+  };
+
+  /**
+   * Opens the stream if needed and sets its filters to the tables read now. Re-runs every reader
+   * if a stream was lost before, unless this one was retired meanwhile (its last reader left).
+   */
+  const run = async () => {
+    const opening = open();
+    const z = await opening;
+    if (reader !== opening) return;
+    z.start(filters()); // already running: updates the filters
+    if (lost) {
+      lost = false;
+      channels.recover();
+    }
+  };
+
+  let closed = false;
+  /** Opens a new stream for the tables read now, then re-runs every reader. */
+  const retry = createRetry(async () => {
+    if (closed || channels.active().length === 0) return;
+    await run();
+  }, config.reconnect || {});
 
   const channels = createChannels(
     {
       async start() {
-        (await open()).start(filters()); // already running: updates the filters
+        try {
+          await run();
+        } catch (err) {
+          lost = true; // the readers get this error: the stream that opens later re-runs them
+          if (config.reconnect !== false && !closed) retry.schedule();
+          throw err;
+        }
       },
       async stop() {
+        if (channels.active().length === 0) retry.cancel();
         if (!reader) return;
         if (channels.active().length > 0) return (await reader).start(filters());
         const closing = reader;
         reader = undefined;
         touched.clear();
+        lost = false; // no reader left to recover
         await stopReader(closing);
       },
     },
@@ -239,6 +287,8 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
   return {
     table: (table) => tableAccessor(table, channels.channel(tableName(table))),
     async close() {
+      closed = true;
+      retry.cancel();
       channels.clear();
       touched.clear();
       const closing = reader;
@@ -258,6 +308,8 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   let poll: ReturnType<typeof setInterval> | undefined;
   let checking = false;
   let generation = 0;
+  /** A check failed: the readers have the error, the next successful check re-runs them. */
+  let failed = false;
 
   const readCounters = async (tables: string[]) => {
     const rows = (await query(
@@ -279,6 +331,14 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
     try {
       const versions = await readCounters(tables);
       if (run !== generation) return;
+      if (failed) {
+        // Changes made while failing were not seen: new baselines, and every reader re-runs.
+        for (const table of tables) seen.set(table, versions.get(table)!);
+        // A table read since this check began has no baseline yet: recover on a later check.
+        if (channels.active().some((table) => !seen.has(table))) return;
+        failed = false;
+        return channels.recover();
+      }
       for (const table of tables) {
         if (!seen.has(table)) continue; // its baseline is still being read
         const version = versions.get(table)!;
@@ -288,6 +348,8 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         }
       }
     } catch (err) {
+      if (run !== generation) return; // a check of readers that left
+      failed = true;
       channels.fail(err);
     } finally {
       checking = false;
@@ -299,6 +361,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
     clearInterval(poll);
     poll = undefined;
     seen.clear();
+    failed = false;
   };
 
   const channels = createChannels(
@@ -310,7 +373,13 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         }
         // Baseline: changes from now on, not those made before the first reader.
         const run = generation;
-        const version = (await readCounters([table])).get(table)!;
+        let version: string;
+        try {
+          version = (await readCounters([table])).get(table)!;
+        } catch (err) {
+          failed = true; // the polling retries; its first success re-runs this reader
+          throw err;
+        }
         if (run === generation && channels.active().includes(table)) seen.set(table, version);
       },
       stop(table) {

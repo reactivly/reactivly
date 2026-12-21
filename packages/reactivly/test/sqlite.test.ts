@@ -43,16 +43,20 @@ function connect() {
   return db;
 }
 
-/** A listener on its own connection, counting the queries it runs. */
+/** A listener on its own connection, counting the queries it runs; `stats.broken` makes them fail. */
 function listen(mode?: SqliteListenerMode, interval = 1000, debounce?: number) {
   const watcherDb = connect();
-  const stats = { queries: 0 };
+  const stats = { queries: 0, broken: false };
   const listener = createSqliteListener({
     path,
     mode,
     interval,
     debounce,
-    query: (sql) => (stats.queries++, watcherDb.prepare(sql).all()),
+    query: (sql) => {
+      stats.queries++;
+      if (stats.broken) throw new Error("database is locked");
+      return watcherDb.prepare(sql).all();
+    },
   });
   return { listener, stats };
 }
@@ -96,6 +100,64 @@ describe("changesTriggerSql", () => {
   it("quotes names", () => {
     expect(changesTriggerSql(`we"ird`)).toContain(`ON "we""ird"`);
     expect(changesTriggerSql(`it's`)).toContain(`VALUES ('it''s')`);
+  });
+});
+
+describe("createSqliteListener, failures", () => {
+  for (const mode of ["triggers", "data_version"] as const)
+    it(`${mode}: a failed check reaches the readers, the next successful one re-runs them`, async () => {
+      if (mode === "triggers") app.exec(changesTriggerSql(items));
+      const { listener, stats } = listen(mode, 50);
+      const reader = observe(listener, items);
+      await until(() => reader.runs() === 1);
+      await sleep(100);
+
+      stats.broken = true;
+      await until(() => reader.states.some((s) => s.status === "error"));
+      app.exec("INSERT INTO items (name) VALUES ('while down')");
+      await sleep(100);
+      stats.broken = false;
+      await until(() => reader.states.at(-1)?.status === "ready");
+      const runs = reader.runs();
+      expect(runs).toBe(2);
+
+      app.exec("INSERT INTO items (name) VALUES ('after')"); // the baselines were renewed
+      await until(() => reader.runs() === runs + 1);
+      await sleep(150);
+      expect(reader.runs()).toBe(runs + 1);
+      await reader.stop();
+      listener.close();
+    });
+
+  it("polls again for a reader that comes after the last one left", async () => {
+    app.exec(changesTriggerSql(items));
+    const { listener, stats } = listen("triggers", 50);
+    const first = observe(listener, items);
+    await until(() => first.runs() === 1);
+    await first.stop();
+    const second = observe(listener, items);
+    await until(() => second.runs() === 1);
+    await sleep(100);
+    const before = stats.queries;
+    // No write, no file event: only the polling queries.
+    await expect.poll(() => stats.queries, { timeout: 3000 }).toBeGreaterThan(before + 2);
+    await second.stop();
+    listener.close();
+  });
+
+  it("a failing first read is retried by the polling", async () => {
+    app.exec(changesTriggerSql(items));
+    const { listener, stats } = listen("triggers", 50);
+    stats.broken = true;
+    const reader = observe(listener, items);
+    await until(() => reader.states.some((s) => s.status === "error"));
+    stats.broken = false;
+    await until(() => reader.states.at(-1)?.status === "ready");
+    app.exec("INSERT INTO items (name) VALUES ('a')");
+    const runs = reader.runs();
+    await until(() => reader.runs() === runs + 1);
+    await reader.stop();
+    listener.close();
   });
 });
 

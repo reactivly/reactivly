@@ -59,7 +59,7 @@ export default tseslint.config(
   {
     files: ["packages/reactivly/src/fs/**/*.ts"],
     rules: restrict([
-      { group: ["../pg", "../pg/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other (fs does not use the database adapters' shared code)." },
+      { group: ["../pg", "../pg/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**", "../shared/tables", "../shared/tables.js"], message: "Sub-paths must not import each other (fs only uses the shared retry helper)." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of @reactivly/core/fs." },
     ]),
   },

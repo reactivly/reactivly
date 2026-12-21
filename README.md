@@ -201,7 +201,7 @@ A registry of sessions keyed by an id, for clients that make several requests or
 One dedicated connection, shared by every channel. A channel is `LISTEN`ed only while something reads it.
 
 ```ts
-const listener = createPgListener({ connectionString });  // or { client } with your own pg.Client (not a pooled one)
+const listener = createPgListener({ connectionString });  // or { client: () => new pg.Client(…) } (not a pooled one)
 const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
 const raw$ = listener.channel("jobs");  // Accessor<number>: counts notifications on any channel
 await listener.close();
@@ -214,10 +214,18 @@ Notifications are grouped: the first one opens a `batch` window (default 10 ms) 
 re-runs its readers once, at the end. A statement touching many rows, or a burst of writes, re-runs readers once.
 The window does not move, so a steady stream still refreshes every `batch` ms. `batch: 0` re-runs on every notification.
 
+When the connection is lost (database restart, network, idle timeout), readers get the error with their last value,
+and the listener reconnects while something is read: it `LISTEN`s again, then re-runs every reader, since the
+notifications sent meanwhile are lost. Attempts wait 250 ms, then twice longer each time up to 10 s, with jitter;
+`reconnect: { minDelay, maxDelay }` changes the delays, `reconnect: false` gives up at the first loss. A `client`
+given as an instance cannot reconnect (a `pg.Client` connects once): give a function that creates one.
+
 ### `watchFile(path, options?)` — `@reactivly/core/fs`
 
 The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by
-replacing the file are followed. Options: `encoding` (default `"utf8"`), `debounce` (default 20 ms).
+replacing the file are followed. Options: `encoding` (default `"utf8"`), `debounce` (default 20 ms). A file that
+cannot be read (deleted, replaced, permissions) gives readers the error with the last content; it is read and
+watched again until it comes back (`reconnect`, as for `createPgListener`).
 
 ### `createSqliteListener(config)` — `@reactivly/core/sqlite`
 
@@ -244,7 +252,8 @@ Nothing is watched while no table is read. Two modes:
 | `"triggers"` (default) | Per table: only the changed tables re-run their readers. Needs `changesTriggerSql(table)` once per table. | SQLite triggers run per row: invisible for application writes, but bulk writes on the table cost about 2–3×, and `DELETE` without `WHERE` loses its fast path. |
 | `"data_version"` | Any commit re-runs the readers of every watched table. No trigger, no schema change. | None on writes; more re-reads. |
 
-Writes from any connection or process are seen, in both modes.
+Writes from any connection or process are seen, in both modes. A failed check (database locked, file replaced)
+gives readers the error with their last value; the checks go on, and the first one that succeeds re-runs every reader.
 
 ### `createMysqlListener(config)` — `@reactivly/core/mysql`
 
@@ -276,6 +285,10 @@ const items$ = listener.table(items); // re-runs its readers after each commit t
 
 Changes are grouped: the readers of a table re-run at most once per `batch` window (default 10 ms). Nothing is
 watched while no table is read. Tested against MySQL 8.4; zongji also supports 5.7, 8.0 and MariaDB.
+
+Failures give readers the error with their last value, then recover by themselves. In `"binlog"` mode, a lost stream
+is reopened while something is read (`reconnect`, as for `createPgListener`), then every reader re-runs. In
+`"triggers"` mode the polling goes on, and the first read that succeeds re-runs every reader.
 
 ## Patterns
 
