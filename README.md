@@ -17,7 +17,7 @@ watching a value that depends on it receives the new value. You never write inva
 
 ## How it works
 
-![How Reactivly works: databases and files notify adapters, live queries re-run once per change and are shared by every client, live() streams their states over tRPC or oRPC](https://raw.githubusercontent.com/reactivly/reactivly/main/architecture.svg?sanitize=true)
+![How Reactivly works: databases and files notify adapters, live queries re-run once per change and are shared by every client, live() streams their states over tRPC or oRPC to any UI framework](https://raw.githubusercontent.com/reactivly/reactivly/main/architecture.svg?sanitize=true)
 
 ## Install
 
