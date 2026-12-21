@@ -15,6 +15,10 @@ watching a value that depends on it receives the new value. You never write inva
 - **External sources.** Postgres tables (LISTEN/NOTIFY), SQLite tables and files, only watched while someone reads them.
 - **Type-safe end to end**, through your transport's own inference.
 
+## How it works
+
+![How Reactivly works: databases and files notify adapters, live queries re-run once per change and are shared by every client, live() streams their states over tRPC or oRPC](https://raw.githubusercontent.com/reactivly/reactivly/main/architecture.svg?sanitize=true)
+
 ## Install
 
 ```bash

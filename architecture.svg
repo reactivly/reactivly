@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="352" viewBox="0 0 920 352" role="img" aria-labelledby="title desc">
+  <title id="title">How Reactivly works</title>
+  <desc id="desc">Databases and files notify adapters, which expose tables as lazy Solid signals. Live queries re-run once per change and are shared by every client. live() turns each query into a stream of states, sent through tRPC or oRPC over WebSocket or SSE to every client.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .h { font-size: 13px; font-weight: 600; fill: #59636e; }
+    .t { font-size: 14px; font-weight: 600; }
+    .s { font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+    .cap { font-size: 12px; fill: #59636e; }
+    .wire { fill: none; stroke: #8c959f; stroke-width: 1.25; }
+    .head { fill: #8c959f; }
+    .frame { fill: none; stroke: #8c959f; stroke-width: 1; stroke-dasharray: 5 4; }
+    .src rect { fill: #f6f8fa; stroke: #d1d9e0; }
+    .src .t { fill: #1f2328; } .src .s { fill: #59636e; }
+    .srv rect { fill: #eeedfe; stroke: #534ab7; }
+    .srv .t { fill: #3c3489; } .srv .s { fill: #534ab7; }
+    .cli rect { fill: #e1f5ee; stroke: #0f6e56; }
+    .cli .t { fill: #085041; } .cli .s { fill: #0f6e56; }
+    @media (prefers-color-scheme: dark) {
+      .h, .cap { fill: #9198a1; }
+      .wire { stroke: #6e7681; } .head { fill: #6e7681; } .frame { stroke: #6e7681; }
+      .src rect { fill: #151b23; stroke: #3d444d; }
+      .src .t { fill: #e6edf3; } .src .s { fill: #9198a1; }
+      .srv rect { fill: #26215c; stroke: #7f77dd; }
+      .srv .t { fill: #eeedfe; } .srv .s { fill: #cecbf6; }
+      .cli rect { fill: #04342c; stroke: #1d9e75; }
+      .cli .t { fill: #e1f5ee; } .cli .s { fill: #9fe1cb; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0 0 L10 5 L0 10 z"/>
+    </marker>
+  </defs>
+
+  <text class="h" x="95" y="38" text-anchor="middle">Your data</text>
+  <text class="h" x="456" y="38" text-anchor="middle">Node server · <tspan class="mono">@reactivly/core</tspan></text>
+  <text class="h" x="830" y="38" text-anchor="middle">Clients · tRPC or oRPC</text>
+
+  <g class="src">
+    <rect x="20" y="70" width="150" height="52" rx="8"/>
+    <text class="t" x="95" y="91" text-anchor="middle">PostgreSQL</text>
+    <text class="s" x="95" y="110" text-anchor="middle">LISTEN / NOTIFY</text>
+    <rect x="20" y="134" width="150" height="52" rx="8"/>
+    <text class="t" x="95" y="155" text-anchor="middle">MySQL</text>
+    <text class="s" x="95" y="174" text-anchor="middle">binlog or triggers</text>
+    <rect x="20" y="198" width="150" height="52" rx="8"/>
+    <text class="t" x="95" y="219" text-anchor="middle">SQLite</text>
+    <text class="s" x="95" y="238" text-anchor="middle">data_version</text>
+    <rect x="20" y="262" width="150" height="52" rx="8"/>
+    <text class="t" x="95" y="283" text-anchor="middle">Files</text>
+    <text class="s" x="95" y="302" text-anchor="middle">fs.watch</text>
+  </g>
+
+  <path class="wire" d="M172 96 C196 96 190 186 212 190" marker-end="url(#arrow)"/>
+  <path class="wire" d="M172 160 C194 160 192 190 212 191" marker-end="url(#arrow)"/>
+  <path class="wire" d="M172 224 C194 224 192 194 212 193" marker-end="url(#arrow)"/>
+  <path class="wire" d="M172 288 C196 288 190 198 212 194" marker-end="url(#arrow)"/>
+
+  <rect class="frame" x="196" y="56" width="520" height="272" rx="14"/>
+
+  <g class="srv">
+    <rect x="216" y="128" width="146" height="128" rx="10"/>
+    <text class="t" x="289" y="158" text-anchor="middle">Adapters</text>
+    <text class="s" x="289" y="190" text-anchor="middle">Tables as signals</text>
+    <text class="s" x="289" y="210" text-anchor="middle">Watched while read</text>
+    <text class="s" x="289" y="230" text-anchor="middle">Reconnect on loss</text>
+
+    <rect x="383" y="128" width="146" height="128" rx="10"/>
+    <text class="t" x="456" y="158" text-anchor="middle">Live queries</text>
+    <text class="s mono" x="456" y="190" text-anchor="middle">createLiveQuery</text>
+    <text class="s" x="456" y="210" text-anchor="middle">One run per change</text>
+    <text class="s" x="456" y="230" text-anchor="middle">Shared by clients</text>
+
+    <rect x="550" y="128" width="146" height="128" rx="10"/>
+    <text class="t mono" x="623" y="158" text-anchor="middle">live()</text>
+    <text class="s" x="623" y="190" text-anchor="middle">Loading, ready, error</text>
+    <text class="s" x="623" y="210" text-anchor="middle">Deduplicated</text>
+    <text class="s" x="623" y="230" text-anchor="middle">Latest wins</text>
+  </g>
+
+  <path class="wire" d="M363 192 L380 192" marker-end="url(#arrow)"/>
+  <path class="wire" d="M530 192 L547 192" marker-end="url(#arrow)"/>
+
+  <text class="cap" x="456" y="300" text-anchor="middle">A write re-runs each query once, however many clients read it.</text>
+
+  <path class="wire" d="M698 192 C730 192 726 112 756 112" marker-end="url(#arrow)"/>
+  <path class="wire" d="M698 192 L756 192" marker-end="url(#arrow)"/>
+  <path class="wire" d="M698 192 C730 192 726 272 756 272" marker-end="url(#arrow)"/>
+
+  <g class="cli">
+    <rect x="760" y="86" width="140" height="52" rx="8"/>
+    <text class="t" x="830" y="107" text-anchor="middle">Client</text>
+    <text class="s" x="830" y="126" text-anchor="middle">WebSocket</text>
+    <rect x="760" y="166" width="140" height="52" rx="8"/>
+    <text class="t" x="830" y="187" text-anchor="middle">Client</text>
+    <text class="s" x="830" y="206" text-anchor="middle">SSE</text>
+    <rect x="760" y="246" width="140" height="52" rx="8"/>
+    <text class="t" x="830" y="267" text-anchor="middle">Client</text>
+    <text class="s" x="830" y="286" text-anchor="middle">WebSocket</text>
+  </g>
+</svg>
