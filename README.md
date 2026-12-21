@@ -153,6 +153,47 @@ type LiveState<T> =
 Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
 `experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
 
+#### Large lists: send patches
+
+Give `live` the key of the rows and a list is sent whole once, then as patches of what the client
+already has (rows added, updated, removed, and the order when rows moved):
+
+```ts
+posts: t.procedure.subscription(async function* ({ ctx, signal }) {
+  yield* live(ctx.session.posts, { signal, key: "id" });
+}),
+```
+
+The client applies them with `@reactivly/core/client` (any runtime) or `@reactivly/core/react`:
+
+```tsx
+import { useLiveState } from "@reactivly/core/react";
+
+const [posts, onPosts] = useLiveState<Post[]>();            // LiveState<Post[]> | undefined
+useSubscription(trpc.posts.subscriptionOptions(undefined, { onData: onPosts }));
+```
+
+```ts
+// oRPC + TanStack Query: a streamed query reduces every update
+import { applyLiveUpdate } from "@reactivly/core/client";
+import { experimental_streamedQuery } from "@tanstack/react-query";
+
+useQuery({
+  queryKey: orpc.posts.experimental_liveKey(),
+  queryFn: experimental_streamedQuery({
+    streamFn: ({ signal }) => client.posts(undefined, { signal }),
+    reducer: applyLiveUpdate,
+    initialValue: { status: "loading" } as LiveState<Post[]>,
+  }),
+  staleTime: Infinity,
+});
+```
+
+Each update must be applied, in order: take them from the subscription's `onData` or the stream,
+never from a "latest value" (`useSubscription().data`, `experimental_liveOptions`), which can skip
+one between two renders. On 1,000 rows, a change of a few rows sends a few hundred bytes instead
+of 245 KB ([bench](bench/README.md#patches)).
+
 ## API
 
 ### `live(fn, options?)` — `@reactivly/core`
@@ -162,9 +203,46 @@ Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 - `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots.
 - `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
+- `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
 states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+
+#### Patches (`key`)
+
+```ts
+type LiveUpdate<T> =
+  | LiveState<T>
+  | { status: "patch"; patch: LivePatch<Row>; refreshing: boolean };   // Row: an element of T
+
+interface LivePatch<Row> {
+  key: string;                          // the property holding each row's key
+  removed?: (string | number)[];        // keys of the rows that are gone
+  updated?: Row[];                      // rows whose content changed (found by key)
+  added?: [index: number, row: Row][];  // new rows, with their index in the new list, ascending
+  order?: (string | number)[];          // only when kept rows moved: the keys of the whole list
+}
+```
+
+- A patch applies to the last value the client received (from a `ready` state, or the value kept by an `error`). It is computed against what was actually sent to this subscriber, so states skipped for a slow consumer do not matter.
+- Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list). Loading and error states are sent as they are.
+- Rows are compared by reference, then by content (plain objects, arrays, dates). A keyed `createProjection` keeps the reference of unchanged rows, so only changed rows are compared; rows read again from a database (a live query) are compared by content, which costs about what serializing the list would.
+- Plain JSON: works over tRPC and oRPC, WebSocket and SSE. A `refreshing` state with an unchanged list is an empty patch.
+
+### `applyLiveUpdate(prev, update)`, `applyPatch(list, patch)`, `liveStates(updates)` — `@reactivly/core/client`
+
+The client side of patches, for any runtime and transport, with no dependency (not even Solid).
+
+- `applyLiveUpdate(prev, update)`: the next `LiveState`, a reducer for `LiveUpdate`s. Never mutates `prev`; unchanged rows keep their reference. Throws on a patch without a list to apply it to (a protocol error).
+- `liveStates(updates)`: turns an `AsyncIterable` of updates (an oRPC stream) into an async generator of `LiveState`s.
+- `applyPatch(list, patch)`: applies one `LivePatch` to a list.
+- The protocol types (`LiveState`, `LiveUpdate`, `LivePatch`…) are exported too.
+
+### `useLiveState()` — `@reactivly/core/react`
+
+`const [state, onData] = useLiveState<T>()`: `state` is the `LiveState<T>` (or `undefined` before the first update),
+`onData` applies one update; pass it as the subscription's `onData`. Updates are applied in order with `useReducer`,
+even when React renders several at once. Needs `react` 18 or 19.
 
 ### `createLiveQuery(fn)` — `@reactivly/core`
 
@@ -292,6 +370,7 @@ Everything else is plain Solid:
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
+| Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
 
@@ -321,8 +400,10 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/sqlite` | — (you pass a query function) |
 | `@reactivly/core/mysql` | `@vlasky/zongji` in binlog mode; nothing in triggers mode (you pass a query function) |
 | `@reactivly/core/eslint` | — (an ESLint plugin, imports nothing) |
+| `@reactivly/core/client` | — (browser or any runtime: no Node, no Solid) |
+| `@reactivly/core/react` | `react` |
 
-`pg` and `@vlasky/zongji` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
+`pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react`, which builds on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.
 
 ## Examples
 
