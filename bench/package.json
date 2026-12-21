@@ -5,6 +5,7 @@
   "description": "Load test of the database → server part: queries, latency, CPU and memory by number of clients.",
   "scripts": {
     "load": "tsx src/run.ts",
+    "patches": "tsx src/patches.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

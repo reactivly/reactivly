@@ -6,7 +6,8 @@ import { RPCLink as WebSocketLink } from "@orpc/client/websocket";
 import type { RouterClient } from "@orpc/server";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type { LiveState } from "@reactivly/core";
+import type { LiveState, LiveUpdate } from "@reactivly/core";
+import { applyLiveUpdate } from "@reactivly/core/client";
 import WS from "ws";
 import type { AppRouter } from "../server/router.ts";
 
@@ -29,20 +30,25 @@ const connect = async (via: Transport, cookie?: string) => {
       : new FetchLink({ url: "http://localhost:2023/rpc", headers });
   return { cookie, client: createORPCClient<RouterClient<AppRouter>>(link) };
 };
-function watch<T>(start: () => Promise<AsyncIterable<LiveState<T>> & { return?: () => unknown }>) {
+/** Records what a stream sends (`updates`) and the states rebuilt from it (patches applied). */
+function watch<T>(start: () => Promise<AsyncIterable<LiveUpdate<T>> & { return?: () => unknown }>) {
   const states: LiveState<T>[] = [];
+  const updates: LiveUpdate<T>[] = [];
   let it: { return?: () => unknown } | undefined;
   void (async () => {
     const iterator = await start();
     it = iterator;
-    for await (const s of iterator) states.push(s);
+    for await (const u of iterator) {
+      updates.push(u);
+      states.push(applyLiveUpdate(states.at(-1), u));
+    }
   })().catch((e: Error) => {
     // Stopping a stream rejects its pending pull with an AbortError: expected.
     if (e.name !== "AbortError") console.error("stream error", e);
   });
   const last = () => states.at(-1);
   const value = () => { const l = last(); return l && l.status !== "loading" ? (l as { value?: T }).value : undefined; };
-  return { states, last, value, stop: () => it?.return?.() };
+  return { states, updates, last, value, stop: () => it?.return?.() };
 }
 let failures = 0;
 const check = (name: string, ok: boolean, detail?: unknown) => {
@@ -78,12 +84,19 @@ check("session user does not leak to B", userB.value() === null, userB.last());
 const login = await b.client.login({ name: "x" }).then(() => "ok", (e: Error) => e.message);
 check("input validation rejects a 1-char name", login !== "ok", login);
 
+// Two rows of our own, so that the list has rows to keep (a patch carrying every row is sent whole).
+const seed = [`seed-${Date.now()}-1`, `seed-${Date.now()}-2`];
+for (const name of seed) await a.client.addPost({ name });
+await sleep(800);
 const n0 = countA.value()!;
 const marker = `post-${Date.now()}`;
 await a.client.addPost({ name: marker });
 await sleep(800);
 check("NOTIFY refreshes posts for A", !!postsA.value()?.some((p) => p.name === marker), postsA.last());
 check("NOTIFY refreshes posts for B", !!postsB.value()?.some((p) => p.name === marker), postsB.last());
+// Posts are sent with `key: "id"`: the whole list first, then patches.
+check("posts start with the whole list", postsA.updates.find((u) => u.status !== "loading")?.status === "ready", postsA.updates[0]);
+check("an insert is sent as a patch", postsA.updates.some((u) => u.status === "patch" && !!u.patch.added?.some(([, p]) => p.name === marker)), postsA.updates.at(-1));
 check("shared item count follows", countA.value() === n0 + 1, countA.last());
 // A write re-runs the shared query: the clients get the new value only, no refreshing state.
 check("a write sends no refreshing state", !postsA.states.some((s) => s.status === "ready" && s.refreshing));
@@ -99,7 +112,13 @@ const id = postsB.value()!.find((p) => p.name === marker)!.id;
 await b.client.deletePost({ id });
 await sleep(800);
 check("delete propagates", !postsB.value()!.some((p) => p.id === id), postsB.last());
+check("a delete is sent as a patch", postsB.updates.some((u) => u.status === "patch" && !!u.patch.removed?.includes(id)), postsB.updates.at(-1));
+const postsB2 = watch<{ id: number; name: string }[]>(() => b.client.posts());
+await sleep(500);
+check("the patched list equals the list a new subscriber gets", JSON.stringify(postsB.value()) === JSON.stringify(postsB2.value()), [postsB.value(), postsB2.value()]);
+await postsB2.stop();
 check("count back", countA.value() === n0, countA.last());
+for (const p of postsB.value()!.filter((p) => seed.includes(p.name))) await a.client.deletePost({ id: p.id });
 
 const file = fileURLToPath(new URL("../../shared/data.txt", import.meta.url));
 const original = await readFile(file, "utf8");

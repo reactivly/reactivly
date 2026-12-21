@@ -53,9 +53,9 @@ export const appRouter = t.router({
     .mutation(({ ctx, input }) => void ctx.session.setUser(input.name)),
   logout: t.procedure.mutation(({ ctx }) => void ctx.session.setUser(null)),
 
-  // Session state × database
+  // Session state × database. With `key`, the list is sent whole once, then as patches.
   posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(ctx.session.posts, { signal });
+    yield* live(ctx.session.posts, { signal, key: "id" });
   }),
   setMinLength: t.procedure
     .input(z.object({ value: z.number().int().min(0).max(20) }))

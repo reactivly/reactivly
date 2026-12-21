@@ -40,9 +40,9 @@ export const router = {
     .handler(({ context, input }) => void context.session.setUser(input.name)),
   logout: base.handler(({ context }) => void context.session.setUser(null)),
 
-  // Session state × database
+  // Session state × database. With `key`, the list is sent whole once, then as patches.
   posts: base.handler(async function* ({ context, signal }) {
-    yield* live(context.session.posts, { signal });
+    yield* live(context.session.posts, { signal, key: "id" });
   }),
   setMinLength: base
     .input(z.object({ value: z.number().int().min(0).max(20) }))

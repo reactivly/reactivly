@@ -1,0 +1,316 @@
+import { describe, expect, it } from "vitest";
+import { createProjection, createSignal } from "@solidjs/signals";
+import { live, type LiveState, type LiveUpdate } from "../src/index.js";
+import { diffList } from "../src/core/patch.js";
+import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
+import { settle, tick } from "./helpers/time.js";
+
+type Row = { id: number; name: string; tags?: string[]; at?: Date };
+const row = (id: number, name = `r${id}`): Row => ({ id, name });
+const rows = (...ids: number[]) => ids.map((id) => row(id));
+
+/** diff, then apply: the result must be `next`. */
+function roundTrip(prev: Row[], next: Row[]) {
+  const patch = diffList<Row>(prev, next, "id");
+  if (patch) expect(applyPatch(prev, patch)).toEqual(next);
+  return patch;
+}
+
+describe("diffList / applyPatch", () => {
+  it("added rows carry their index in the new list", () => {
+    const patch = roundTrip(rows(1, 2, 3), rows(0, 1, 2, 9, 3, 4));
+    expect(patch).toEqual({
+      key: "id",
+      added: [
+        [0, row(0)],
+        [3, row(9)],
+        [5, row(4)],
+      ],
+    });
+  });
+
+  it("removed rows are sent by key", () => {
+    expect(roundTrip(rows(1, 2, 3, 4), rows(1, 3))).toEqual({ key: "id", removed: [2, 4] });
+  });
+
+  it("updated rows are compared by content: new objects with the same content are not sent", () => {
+    const prev = rows(1, 2, 3);
+    const next = [row(1), row(2, "two"), { ...prev[2]! }];
+    expect(roundTrip(prev, next)).toEqual({ key: "id", updated: [row(2, "two")] });
+  });
+
+  it("nested values, arrays and dates are compared by content", () => {
+    const at = new Date(0);
+    const prev: Row[] = [
+      { id: 1, name: "a", tags: ["x"], at },
+      { id: 2, name: "b", tags: ["y"], at },
+      { id: 3, name: "c", tags: ["z"], at },
+    ];
+    const next: Row[] = [
+      { id: 1, name: "a", tags: ["x"], at: new Date(0) },
+      { id: 2, name: "b", tags: ["y", "w"], at },
+      { id: 3, name: "c", tags: ["z"], at: new Date(1) },
+    ];
+    expect(roundTrip(prev, next)).toEqual({ key: "id", updated: [next[1], next[2]] });
+  });
+
+  it("an unchanged list gives an empty patch", () => {
+    const list = rows(1, 2);
+    expect(roundTrip(list, list)).toEqual({ key: "id" });
+    expect(roundTrip(list, rows(1, 2))).toEqual({ key: "id" });
+  });
+
+  it("reordering sends the order of the keys", () => {
+    const patch = roundTrip(rows(1, 2, 3, 4), [row(4), row(2), row(3, "three"), row(5), row(1)]);
+    expect(patch).toEqual({
+      key: "id",
+      updated: [row(3, "three")],
+      added: [[3, row(5)]],
+      order: [4, 2, 3, 5, 1],
+    });
+  });
+
+  it("removals and insertions alone are not a reordering", () => {
+    expect(roundTrip(rows(1, 2, 3, 4), rows(5, 1, 3, 6, 4))?.order).toBeUndefined();
+  });
+
+  it("falls back to the full value when a patch is not worth it or not possible", () => {
+    expect(diffList(rows(1, 2), rows(3, 4), "id")).toBeUndefined(); // every row is new
+    expect(diffList(rows(1, 2), [row(1, "a"), row(2, "b")], "id")).toBeUndefined(); // every row changed
+    expect(diffList(rows(1, 2), [], "id")).toBeUndefined(); // [] is smaller
+    expect(diffList(undefined, rows(1, 2), "id")).toBeUndefined(); // no list yet
+    expect(diffList({ id: 1 }, { id: 1 }, "id")).toBeUndefined(); // not a list
+    expect(diffList(rows(1, 2), [row(1), row(1)], "id")).toBeUndefined(); // duplicate key
+    expect(diffList(rows(1, 2), [row(1), { name: "x" }], "id")).toBeUndefined(); // no key
+    expect(diffList(rows(1, 2), [row(1), 2], "id")).toBeUndefined(); // not a row
+    expect(diffList([{ id: {} }, row(2)], [{ id: {} }, row(2)], "id")).toBeUndefined(); // key not a string or number
+  });
+
+  it("string keys", () => {
+    const prev = [{ slug: "a" }, { slug: "b" }, { slug: "c" }];
+    const next = [{ slug: "c" }, { slug: "a" }, { slug: "b" }];
+    const patch = diffList<{ slug: string }>(prev, next, "slug");
+    expect(patch).toEqual({ key: "slug", order: ["c", "a", "b"] });
+    expect(applyPatch(prev, patch!)).toEqual(next);
+  });
+
+  it("applyPatch keeps unchanged rows and never mutates the list", () => {
+    const prev = Object.freeze(rows(1, 2, 3)) as Row[];
+    const next = applyPatch(prev, { key: "id", removed: [1], updated: [row(3, "c")], added: [[2, row(4)]] });
+    expect(next).toEqual([row(2), row(3, "c"), row(4)]);
+    expect(next[0]).toBe(prev[1]);
+    expect(prev).toEqual(rows(1, 2, 3));
+  });
+
+  it("random lists survive the round trip", () => {
+    let seed = 42;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const shuffle = <T>(a: T[]) => {
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [a[i], a[j]] = [a[j]!, a[i]!];
+      }
+      return a;
+    };
+    let list = rows(...Array.from({ length: 30 }, (_, i) => i));
+    let next = 30;
+    for (let i = 0; i < 500; i++) {
+      let after = list.filter(() => random() > 0.1);
+      after = after.map((r) => (random() < 0.1 ? row(r.id, `${r.name}'`) : r));
+      for (let n = Math.floor(random() * 4); n > 0; n--)
+        after.splice(Math.floor(random() * (after.length + 1)), 0, row(next++));
+      if (random() < 0.2) after = shuffle(after);
+      roundTrip(list, after);
+      list = after;
+    }
+  });
+});
+
+describe("applyLiveUpdate", () => {
+  it("states replace the previous one, patches apply to the last value", () => {
+    let state: LiveState<Row[]> | undefined;
+    const apply = (u: LiveUpdate<Row[]>) => (state = applyLiveUpdate(state, u));
+    apply({ status: "loading" });
+    apply({ status: "ready", value: rows(1, 2), refreshing: false });
+    apply({ status: "patch", patch: { key: "id", added: [[2, row(3)]] }, refreshing: true });
+    expect(state).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: true });
+    apply({ status: "error", error: { message: "boom" }, value: rows(1, 2, 3) });
+    apply({ status: "patch", patch: { key: "id", removed: [1] }, refreshing: false });
+    expect(state).toEqual({ status: "ready", value: rows(2, 3), refreshing: false });
+  });
+
+  it("a patch without a list is a protocol error", () => {
+    expect(() =>
+      applyLiveUpdate<Row[]>({ status: "loading" }, { status: "patch", patch: { key: "id" }, refreshing: false })
+    ).toThrow(/without a list/);
+  });
+
+  it("liveStates turns a stream of updates into states", async () => {
+    async function* updates(): AsyncGenerator<LiveUpdate<Row[]>> {
+      yield { status: "ready", value: rows(1), refreshing: false };
+      yield { status: "patch", patch: { key: "id", added: [[1, row(2)]] }, refreshing: false };
+    }
+    const states: LiveState<Row[]>[] = [];
+    for await (const s of liveStates(updates())) states.push(s);
+    expect(states.at(-1)).toEqual({ status: "ready", value: rows(1, 2), refreshing: false });
+  });
+});
+
+/** Collects what live emits, and the states a client rebuilds from it. */
+function client<T>(gen: AsyncGenerator<LiveUpdate<T>>) {
+  const updates: LiveUpdate<T>[] = [];
+  let state: LiveState<T> | undefined;
+  const done = (async () => {
+    for await (const u of gen) {
+      updates.push(u);
+      state = applyLiveUpdate(state, u);
+    }
+  })();
+  return { updates, state: () => state, done };
+}
+
+describe("live with key", () => {
+  it("a keyed projection: the whole list first, then patches", async () => {
+    const [source, setSource] = createSignal<Row[]>(rows(1, 2, 3));
+    const posts = createProjection<Row[]>(
+      async () => {
+        const r = source();
+        await tick(1);
+        return structuredClone(r);
+      },
+      [],
+      { key: "id" }
+    );
+    const ctrl = new AbortController();
+    const c = client(live(() => posts, { signal: ctrl.signal, key: "id" }));
+    await settle(10);
+    setSource([row(1), row(2, "two"), row(3), row(4)]);
+    await settle(10);
+    setSource([row(4), row(2, "two"), row(3)]);
+    await settle(10);
+    ctrl.abort();
+    await c.done;
+
+    const sent = c.updates.filter((u) => !("refreshing" in u) || !u.refreshing);
+    expect(sent).toEqual([
+      { status: "loading" },
+      { status: "ready", value: rows(1, 2, 3), refreshing: false },
+      {
+        status: "patch",
+        patch: { key: "id", updated: [row(2, "two")], added: [[3, row(4)]] },
+        refreshing: false,
+      },
+      { status: "patch", patch: { key: "id", removed: [1], order: [4, 2, 3] }, refreshing: false },
+    ]);
+    expect(c.state()).toEqual({ status: "ready", value: [row(4), row(2, "two"), row(3)], refreshing: false });
+  });
+
+  it("a refreshing state sends an empty patch, not the list", async () => {
+    const [id, setId] = createSignal(1);
+    const ctrl = new AbortController();
+    const data = createProjection<Row[]>(
+      async () => {
+        const i = id();
+        await tick(5);
+        return [row(1), row(2), row(i + 10)];
+      },
+      [],
+      { key: "id" }
+    );
+    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    await settle(20);
+    setId(2);
+    await settle(20);
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.slice(2)).toEqual([
+      { status: "patch", patch: { key: "id" }, refreshing: true },
+      { status: "patch", patch: { key: "id", removed: [11], added: [[2, row(12)]] }, refreshing: false },
+    ]);
+  });
+
+  it("a slow consumer gets patches from what it has, not from skipped states", async () => {
+    const [list, setList] = createSignal<Row[]>(rows(1, 2, 3, 4));
+    const gen = live(list, { key: "id" });
+    let state: LiveState<Row[]> | undefined;
+    const next = async () => (state = applyLiveUpdate(state, (await gen.next()).value as LiveUpdate<Row[]>));
+    await next();
+    setList(rows(1, 2, 3, 4, 5));
+    await settle();
+    setList(rows(2, 3, 4, 5, 6)); // the consumer never sees 1..5
+    await settle();
+    await next();
+    expect(state).toEqual({ status: "ready", value: rows(2, 3, 4, 5, 6), refreshing: false });
+    await gen.return();
+  });
+
+  it("an error keeps the stream patchable from its last value", async () => {
+    const [n, setN] = createSignal(1);
+    const data = createProjection<Row[]>(
+      async () => {
+        const v = n();
+        await tick(5);
+        if (v === 2) throw new Error("boom");
+        return [row(1), row(2), row(v + 10)];
+      },
+      [],
+      { key: "id" }
+    );
+    const ctrl = new AbortController();
+    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    await settle(20);
+    setN(2);
+    await settle(20);
+    setN(3);
+    await settle(20);
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.some((u) => u.status === "error")).toBe(true);
+    expect(c.updates.at(-1)).toEqual({
+      status: "patch",
+      patch: { key: "id", removed: [11], added: [[2, row(13)]] },
+      refreshing: false,
+    });
+    expect(c.state()).toEqual({ status: "ready", value: rows(1, 2, 13), refreshing: false });
+  });
+
+  it("values that are not keyed lists are sent whole", async () => {
+    const [value, setValue] = createSignal<Row[] | null>(null);
+    const ctrl = new AbortController();
+    const c = client(live(value, { signal: ctrl.signal, key: "id" }));
+    await settle();
+    setValue(rows(1, 2));
+    await settle();
+    setValue(rows(3, 4));
+    await settle();
+    setValue(rows(3, 4, 5));
+    await settle();
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.map((u) => u.status)).toEqual(["ready", "ready", "ready", "patch"]);
+    expect(c.state()).toEqual({ status: "ready", value: rows(3, 4, 5), refreshing: false });
+  });
+
+  it("every new subscriber starts from the whole list", async () => {
+    const [list, setList] = createSignal<Row[]>(rows(1, 2));
+    const a = live(list, { key: "id" });
+    await a.next();
+    setList(rows(1, 2, 3));
+    await settle();
+    expect((await a.next()).value?.status).toBe("patch");
+    const b = live(list, { key: "id" });
+    expect((await b.next()).value).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
+    await a.return();
+    await b.return();
+  });
+
+  it("live without key is unchanged", async () => {
+    const [list, setList] = createSignal<Row[]>(rows(1, 2));
+    const gen = live(list);
+    await gen.next();
+    setList(rows(1, 2, 3));
+    await settle();
+    expect((await gen.next()).value).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
+    await gen.return();
+  });
+});

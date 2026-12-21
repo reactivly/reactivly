@@ -21,7 +21,7 @@ export default tseslint.config(
     // Core (entry `@reactivly/core`): no barrel to sub-paths, no Node, no optional peers.
     files: ["packages/reactivly/src/index.ts", "packages/reactivly/src/core/**/*.ts"],
     rules: restrict([
-      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/mysql", "**/mysql/**", "**/eslint", "**/eslint/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
+      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/client", "**/client/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/mysql", "**/mysql/**", "**/eslint", "**/eslint/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
       { group: NODE, message: "The core must stay runtime-agnostic: no Node built-ins." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Optional peers belong to their own sub-path." },
     ]),
@@ -30,7 +30,7 @@ export default tseslint.config(
     // Internal code shared by the database adapters: a leaf, runtime-agnostic, no driver.
     files: ["packages/reactivly/src/shared/**/*.ts"],
     rules: restrict([
-      { group: ["../core", "../core/**", "../index", "../index.js", "../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Shared code must not import an entry or a sub-path." },
+      { group: ["../core", "../core/**", "../index", "../index.js", "../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../client", "../client/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Shared code must not import an entry or a sub-path." },
       { group: NODE, message: "Shared code must stay runtime-agnostic: no Node built-ins." },
       { group: ["pg", "mysql2", "mysql2/*", "@vlasky/zongji", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Shared code must not depend on a driver or a peer." },
     ]),
@@ -71,12 +71,20 @@ export default tseslint.config(
     ]),
   },
   {
-    // Client sub-paths: browser code, only *types* from the core.
+    // Client sub-paths: browser code, only *types* from the core. `client` (applying what
+    // `live` emits) has no dependency at all; `react` and `vue` build on it.
+    files: ["packages/reactivly/src/client/**/*.ts"],
+    rules: restrict([
+      { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
+      { group: ["*", "../*", "../**", "!../core", "!../core/**", "!../index", "!../index.js"], message: "@reactivly/core/client has no dependency and imports no other sub-path." },
+    ]),
+  },
+  {
     files: ["packages/reactivly/src/react/**/*.ts", "packages/reactivly/src/react/**/*.tsx", "packages/reactivly/src/vue/**/*.ts"],
     rules: restrict([
       { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
-      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other." },
-      { group: [...NODE, "pg", "drizzle-orm", "drizzle-orm/*"], message: "Client code must not depend on Node or server peers." },
+      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../shared", "../shared/**", "../eslint", "../eslint/**", "../react", "../react/**", "../vue", "../vue/**"], message: "Sub-paths must not import each other (react and vue may use client)." },
+      { group: [...NODE, "pg", "drizzle-orm", "drizzle-orm/*", "@solidjs/signals"], message: "Client code must not depend on Node, Solid or server peers." },
     ]),
   }
 );
