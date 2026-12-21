@@ -265,7 +265,8 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
         try {
           await run();
         } catch (err) {
-          if (config.reconnect !== false && !closed) retry.schedule(); // the error reaches the readers meanwhile
+          lost = true; // the readers get this error: the stream that opens later re-runs them
+          if (config.reconnect !== false && !closed) retry.schedule();
           throw err;
         }
       },
@@ -333,6 +334,8 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
       if (failed) {
         // Changes made while failing were not seen: new baselines, and every reader re-runs.
         for (const table of tables) seen.set(table, versions.get(table)!);
+        // A table read since this check began has no baseline yet: recover on a later check.
+        if (channels.active().some((table) => !seen.has(table))) return;
         failed = false;
         return channels.recover();
       }
@@ -345,6 +348,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         }
       }
     } catch (err) {
+      if (run !== generation) return; // a check of readers that left
       failed = true;
       channels.fail(err);
     } finally {

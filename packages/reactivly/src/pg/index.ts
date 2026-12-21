@@ -18,7 +18,8 @@ export interface ListenClient {
   query(sql: string): Promise<unknown>;
   on(event: "notification", listener: (msg: { channel: string }) => void): unknown;
   on(event: "error", listener: (err: Error) => void): unknown;
-  on(event: "end", listener: () => void): unknown;
+  // An "end" event, as pg.Client emits when the server closes the connection, is listened to
+  // when the client has one; "error" alone is enough.
   end(): Promise<void>;
 }
 
@@ -125,7 +126,13 @@ export function createPgListener(config: PgListenerConfig): PgListener {
         if (client === c) channels.notify(msg.channel);
       });
       c.on("error", (err) => lost(c, err));
-      c.on("end", () => lost(c, new Error("The PostgreSQL listener connection ended")));
+      try {
+        (c.on as (event: string, listener: () => void) => unknown).call(c, "end", () =>
+          lost(c, new Error("The PostgreSQL listener connection ended"))
+        );
+      } catch {
+        // a client without an "end" event reports the loss through "error"
+      }
       client = c;
       try {
         await c.connect();
@@ -153,6 +160,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     if (closed || channels.active().length === 0) return;
     const c = await connect();
     for (const name of channels.active()) await listen(c, name);
+    if (client !== c) return; // lost again meanwhile: the readers keep the error, the retry goes on
     channels.recover();
   }, config.reconnect || {});
 

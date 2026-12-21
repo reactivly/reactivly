@@ -140,6 +140,8 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
     if (failed) {
       // Changes made while failing were not seen: new baselines, and every reader re-runs.
       for (const table of tables) seen.set(table, versions.get(table)!);
+      // A table read since this check began has no baseline yet: recover on a later check.
+      if (channels.active().some((table) => !seen.has(table))) return;
       return recovered();
     }
     for (const table of tables) {
@@ -156,8 +158,10 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
       again = true;
       return;
     }
+    const run = generation;
     checking = check()
       .catch((err: unknown) => {
+        if (run !== generation) return; // a check of readers that left
         failed = true;
         channels.fail(err);
       })

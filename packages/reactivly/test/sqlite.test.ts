@@ -139,8 +139,8 @@ describe("createSqliteListener, failures", () => {
     await until(() => second.runs() === 1);
     await sleep(100);
     const before = stats.queries;
-    await sleep(300); // no write, no file event: only the polling queries
-    expect(stats.queries).toBeGreaterThan(before + 2);
+    // No write, no file event: only the polling queries.
+    await expect.poll(() => stats.queries, { timeout: 3000 }).toBeGreaterThan(before + 2);
     await second.stop();
     listener.close();
   });
