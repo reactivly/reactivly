@@ -201,6 +201,34 @@ importers:
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0(supports-color@11.0.0))(supports-color@11.0.0)(typescript@6.0.3)
 
+  bench:
+    dependencies:
+      '@reactivly/core':
+        specifier: workspace:*
+        version: link:../packages/reactivly
+      '@solidjs/signals':
+        specifier: ^2.0.5
+        version: 2.0.5
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.5
+        version: 24.19.5
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      embedded-postgres:
+        specifier: 19.0.0-beta.20
+        version: 19.0.0-beta.20
+      tsx:
+        specifier: ^4.23.16
+        version: 4.23.16
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
   examples/orpc:
     dependencies:
       '@examples/shared':
@@ -275,7 +303,7 @@ importers:
         version: 2.0.5
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
+        version: 0.45.4(@types/pg@8.23.1)(mysql2@3.27.0(@types/node@24.19.5))(pg@8.23.1)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -389,6 +417,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(mysql2@3.27.0(@types/node@24.19.5))(pg@8.23.1)
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(supports-color@11.0.0)
       mysql-memory-server:
         specifier: ^1.18.0
         version: 1.18.0
@@ -3118,11 +3149,6 @@ snapshots:
     optionalDependencies:
       '@types/pg': 8.23.1
       mysql2: 3.27.0(@types/node@24.19.5)
-      pg: 8.23.1
-
-  drizzle-orm@0.45.4(@types/pg@8.23.1)(pg@8.23.1):
-    optionalDependencies:
-      '@types/pg': 8.23.1
       pg: 8.23.1
 
   duplexer2@0.1.4:

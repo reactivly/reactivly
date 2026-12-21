@@ -31,7 +31,8 @@ ESM only, Node 22 or later.
 
 ```ts
 // state.ts
-import { createMemo, createProjection, createRoot, createSignal, onCleanup } from "@solidjs/signals";
+import { createRoot, createSignal } from "@solidjs/signals";
+import { createLiveQuery } from "@reactivly/core";
 import { createPgListener } from "@reactivly/core/pg";
 import { db, items } from "./db"; // your Drizzle setup
 
@@ -41,23 +42,25 @@ export const [counter, setCounter] = createSignal(0);
 const listener = createPgListener({ connectionString: process.env.DATABASE_URL! });
 const items$ = listener.table(items); // the Drizzle table; reading it re-runs the reader on every change
 
-// Computed once for all clients, only while someone reads it
-export const itemCount = createMemo(async () => {
-  const table = items$();
+// Live queries, declared at module level and shared: run while someone reads them
+export const itemCount = createLiveQuery(async () => {
+  const table = items$();                     // tracked reads first, before any await
   const [row] = await db.select({ n: count() }).from(table);
   return row.n;
-}, { lazy: true });
+});
+
+export const postsByLength = createLiveQuery(async (min: number) => {
+  const table = items$();
+  return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
+});
 
 // One root per connection
 export const createSession = () =>
   createRoot((dispose) => {
     const [minLength, setMinLength] = createSignal(0);
 
-    const posts = createProjection(async () => {
-      const min = minLength();                // tracked reads first, before any await
-      const table = items$();
-      return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
-    }, [], { key: "id" });                    // unchanged rows keep their identity
+    // This client's posts: the shared query for its own filter
+    const posts = () => postsByLength(minLength());
 
     return { minLength, setMinLength, posts, dispose };
   });
@@ -84,7 +87,7 @@ export const router = t.router({
     yield* live(counter, { signal });
   }),
   posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(() => ctx.session.posts, { signal });
+    yield* live(ctx.session.posts, { signal });
   }),
   increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
 });
@@ -100,7 +103,7 @@ import { live } from "@reactivly/core";
 const base = os.$context<{ session: Session }>();
 const router = {
   posts: base.handler(async function* ({ context, signal }) {
-    yield* live(() => context.session.posts, { signal });
+    yield* live(context.session.posts, { signal });
   }),
 };
 
@@ -143,7 +146,7 @@ Each live procedure emits a `LiveState`:
 ```ts
 type LiveState<T> =
   | { status: "loading" }                                  // nothing ready yet
-  | { status: "ready"; value: T; refreshing: boolean }     // refreshing: a recompute is in flight
+  | { status: "ready"; value: T; refreshing: boolean }     // refreshing: waiting for what the client asked
   | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
 ```
 
@@ -156,12 +159,32 @@ Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-rea
 
 Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
-- `fn`: any Solid read — an accessor (`counter`), a memo, or a function returning a store or projection (`() => posts`). Stores are read deeply and sent as snapshots.
+- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots.
 - `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
 states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+
+### `createLiveQuery(fn)` — `@reactivly/core`
+
+A query shared by every reader, declared **at module level** and read like a signal:
+`postsByLength(5)` returns the latest value of the query for `5`.
+
+- `fn(...args)`: an async function. Reads before its first `await` are tracked (tables, signals), as in an async memo.
+- **One query per value of the arguments**, shared by all its readers: 10,000 clients over 20 filter values make 20 queries per write. Arguments are compared by content: numbers, strings, booleans, `null`, arrays, plain objects.
+- **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
+- A query runs while someone reads it, and is released after its last reader leaves.
+- `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
+- Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
+
+The ESLint plugin catches it when you write it:
+
+```js
+// eslint.config.js
+import reactivly from "@reactivly/core/eslint";
+export default [reactivly.configs.recommended]; // reactivly/live-query-at-module-level
+```
 
 ### `createSessions(create, options?)` — `@reactivly/core`
 
@@ -261,14 +284,14 @@ Everything else is plain Solid:
 | Need | Pattern |
 |---|---|
 | Global state | `createSignal` / `createStore` at module level |
+| Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
 | Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |
-| Async derived value | `createMemo(async () => …)` |
-| List from a database | `createProjection(fn, [], { key: "id" })` |
+| Async derived value, not from a database | `createMemo(async () => …)` |
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
-| Debounce | `await setTimeout(ms, undefined, { signal: ctrl.signal })` (`node:timers/promises`) at the start of the async compute |
+| Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
 
@@ -276,6 +299,15 @@ Everything else is plain Solid:
 
 1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works.
 2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
+
+## Under load
+
+[bench/](bench/README.md) measures the database → server part with up to 10,000 subscriptions. In short:
+with `createLiveQuery`, a write costs one query per distinct value of the arguments, whatever the number
+of clients, and every client keeps getting values under load. Async memos do not hold that load: Solid 2
+holds async memos invalidated together until all of them settle, at a cost that grows faster than their
+number, and from about 1,000 per-client memos nothing is delivered while writes go on. Memory: about
+7–25 KB of heap per subscription.
 
 ## Package layout
 
@@ -288,6 +320,7 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/fs` | — |
 | `@reactivly/core/sqlite` | — (you pass a query function) |
 | `@reactivly/core/mysql` | `@vlasky/zongji` in binlog mode; nothing in triggers mode (you pass a query function) |
+| `@reactivly/core/eslint` | — (an ESLint plugin, imports nothing) |
 
 `pg` and `@vlasky/zongji` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other.
 
@@ -311,6 +344,7 @@ pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
 pnpm test            # Solid contract tests, live, sessions, pg, sqlite, mysql and fs (downloads MySQL once)
+pnpm --filter @reactivly/bench load   # load test, see bench/README.md
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
 

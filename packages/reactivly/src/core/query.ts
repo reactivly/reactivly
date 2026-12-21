@@ -1,0 +1,216 @@
+import {
+  createMemo,
+  createReaction,
+  createRoot,
+  createSignal,
+  getOwner,
+  onCleanup,
+  runWithOwner,
+  untrack,
+} from "@solidjs/signals";
+import { insideLive, reportWaiting } from "./waiting.js";
+
+/** What a live query can take as arguments: values compared by content. */
+export type LiveQueryKey =
+  | string
+  | number
+  | boolean
+  | bigint
+  | null
+  | undefined
+  | readonly LiveQueryKey[]
+  | { readonly [key: string]: LiveQueryKey };
+
+/** A live query: call it with its arguments to read its latest value. */
+export type LiveQuery<A extends LiveQueryKey[], T> = (...args: A) => T;
+
+type State<T> =
+  | { status: "loading" }
+  | { status: "ready"; value: T }
+  | { status: "error"; error: unknown; value?: { current: T } };
+
+interface Member<T> {
+  read: () => T;
+}
+
+/**
+ * A query shared by every reader, declared at module level and read like a signal.
+ *
+ * ```ts
+ * export const postsByLength = createLiveQuery(async (min: number) => {
+ *   const table = items$(); // read before the first await: tracked
+ *   return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
+ * });
+ * // in a session
+ * yield* live(() => postsByLength(minLength()), { signal });
+ * ```
+ *
+ * Each value of the arguments is one query, run while someone reads it and shared by all its
+ * readers. Reads before the first `await` are tracked, as in an async memo. Unlike an async
+ * memo, a run is never dropped for a newer one: it publishes its result, then the changes that
+ * arrived meanwhile make one more run. Readers always get values, at the pace the database
+ * allows, with at most one run in flight per query.
+ *
+ * Must be called at module level, outside any root: a query declared in a session would not be
+ * shared. What depends on the client goes in the arguments.
+ */
+export function createLiveQuery<A extends LiveQueryKey[], T>(
+  fn: (...args: A) => Promise<T> | T,
+): LiveQuery<A, T> {
+  if (getOwner())
+    throw new Error(
+      "createLiveQuery must be called at module level, not inside a root or a session: " +
+        "a query declared per session is not shared. Pass what depends on the client as arguments.",
+    );
+  const members = new Map<string, Member<T>>();
+
+  const create = (key: string, args: A): Member<T> =>
+    // Owned by no reader: a member outlives the reader that created it, until it has none.
+    runWithOwner(null, () =>
+      createRoot((dispose) => {
+        const [state, setState] = createSignal<State<T>>(
+          { status: "loading" },
+          {
+            equals: false,
+            // The last reader left (`live()` reads the state, a Solid composition reads it
+            // through `read`). Released after the current flush, unless a reader comes back
+            // meanwhile (a reader moving to another key, then back).
+            unobserved: () => {
+              idle = true;
+              queueMicrotask(() => idle && !disposed && dispose());
+            },
+          },
+        );
+        let last: { current: T } | undefined;
+        let running = false;
+        let dirty = false;
+        let arming = false;
+        let disposed = false;
+
+        const publish = (next: State<T>) => {
+          if (!disposed) setState(next);
+        };
+        // Fires once at the first change of what the last run read, then must be re-armed.
+        const track = createReaction(() => {
+          if (running) dirty = true;
+          else run();
+        });
+        function run() {
+          running = true;
+          let result: Promise<T> | T | undefined;
+          let thrown: { error: unknown } | undefined;
+          arming = true;
+          try {
+            // Solid re-runs this once when a read changes, before the reaction: only the arming
+            // call runs the query.
+            track(() => {
+              if (!arming) return;
+              try {
+                result = fn(...args);
+              } catch (error) {
+                thrown = { error };
+              }
+            });
+          } finally {
+            arming = false;
+          }
+          const settled = thrown
+            ? Promise.reject(thrown.error)
+            : Promise.resolve(result as Promise<T> | T);
+          void settled
+            .then(
+              (value) => {
+                last = { current: value };
+                publish({ status: "ready", value });
+              },
+              (error: unknown) =>
+                publish({ status: "error", error, value: last }),
+            )
+            .finally(() => {
+              running = false;
+              if (dirty && !disposed) {
+                dirty = false;
+                run();
+              }
+            });
+        }
+        onCleanup(() => {
+          disposed = true;
+          members.delete(key);
+        });
+
+        let first: Promise<T> | undefined;
+        let resolveFirst: ((value: T) => void) | undefined;
+        let rejectFirst: ((error: unknown) => void) | undefined;
+        // Pending (a promise) only until the first result, then a plain value: the readers
+        // never form an async lane once the query has a value.
+        const read = createMemo<T>(
+          () => {
+            const current = state();
+            if (current.status === "ready") {
+              resolveFirst?.(current.value);
+              return current.value;
+            }
+            if (current.status === "error") {
+              rejectFirst?.(current.error);
+              throw current.error;
+            }
+            return (first ??= new Promise<T>((resolve, reject) => {
+              resolveFirst = resolve;
+              rejectFirst = reject;
+            })) as unknown as T;
+          },
+          { lazy: true },
+        );
+        let idle = false;
+        run();
+        return {
+          read: () => {
+            idle = false;
+            if (untrack(state).status === "loading") reportWaiting();
+            if (!insideLive()) return read();
+            // Read by `live()`: the state itself, never a pending promise. Not loaded yet: reported
+            // above, and `live()` sends "loading" instead of this value.
+            const current = state();
+            if (current.status === "ready") return current.value;
+            if (current.status === "error") throw current.error;
+            return undefined as T;
+          },
+        };
+      }),
+    ) as Member<T>;
+
+  return (...args: A): T => {
+    const key = keyOf(args);
+    let member = members.get(key);
+    if (!member) {
+      member = create(key, args);
+      members.set(key, member);
+    }
+    return member.read();
+  };
+}
+
+/** A stable key: arguments are compared by content, objects whatever their key order. */
+function keyOf(value: LiveQueryKey): string {
+  if (value === undefined) return "u";
+  if (typeof value === "bigint") return `${value}n`;
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "function" || typeof value === "symbol")
+      throw new TypeError(
+        `createLiveQuery arguments must be plain values (got a ${typeof value})`,
+      );
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(keyOf).join(",")}]`;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null)
+    throw new TypeError(
+      "createLiveQuery arguments must be plain values: numbers, strings, arrays, plain objects",
+    );
+  const record = value as Record<string, LiveQueryKey>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${keyOf(record[k])}`)
+    .join(",")}}`;
+}

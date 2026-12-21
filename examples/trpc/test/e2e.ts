@@ -101,10 +101,13 @@ await sleep(800);
 check("NOTIFY refreshes posts for A", !!postsA.value()?.some((p) => p.name === marker), postsA.last());
 check("NOTIFY refreshes posts for B", !!postsB.value()?.some((p) => p.name === marker), postsB.last());
 check("shared item count follows", countA.value() === n0 + 1, countA.last());
-check("refreshing state was emitted", postsA.states.some((s) => s.status === "ready" && s.refreshing));
+// A write re-runs the shared query: the clients get the new value only, no refreshing state.
+check("a write sends no refreshing state", !postsA.states.some((s) => s.status === "ready" && s.refreshing));
 
 await a.client.setMinLength.mutate({ value: 20 });
 await sleep(800);
+// A moves to a filter nobody reads yet: its previous posts, refreshing, until the new ones.
+check("a new filter is refreshing first", postsA.states.some((s) => s.status === "ready" && s.refreshing));
 check("min length filters A's posts", postsA.value()!.every((p) => p.name.length >= 20), postsA.last());
 check("min length does not affect B", !!postsB.value()?.some((p) => p.name === marker), postsB.last());
 

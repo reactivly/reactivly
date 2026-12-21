@@ -1,0 +1,22 @@
+{
+  "name": "@reactivly/bench",
+  "private": true,
+  "type": "module",
+  "description": "Load test of the database → server part: queries, latency, CPU and memory by number of clients.",
+  "scripts": {
+    "load": "tsx src/run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@reactivly/core": "workspace:*",
+    "@solidjs/signals": "^2.0.5",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "19.0.0-beta.20",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3"
+  }
+}

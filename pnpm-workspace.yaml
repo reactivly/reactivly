@@ -1,6 +1,7 @@
 packages:
   - "packages/*"
   - "examples/*"
+  - "bench"
 
 # Dependency build scripts pnpm may run (all others are blocked).
 allowBuilds:

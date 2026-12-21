@@ -9,7 +9,7 @@ const restrict = (patterns) => ({
 });
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "examples/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "examples/**", "bench/**"] },
   ...tseslint.configs.recommended,
   {
     files: ["packages/reactivly/src/**/*.ts"],
@@ -21,7 +21,7 @@ export default tseslint.config(
     // Core (entry `@reactivly/core`): no barrel to sub-paths, no Node, no optional peers.
     files: ["packages/reactivly/src/index.ts", "packages/reactivly/src/core/**/*.ts"],
     rules: restrict([
-      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/mysql", "**/mysql/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
+      { group: ["**/pg", "**/pg/**", "**/fs", "**/fs/**", "**/react", "**/react/**", "**/vue", "**/vue/**", "**/sqlite", "**/sqlite/**", "**/mysql", "**/mysql/**", "**/eslint", "**/eslint/**", "**/shared/**"], message: "The core must not import a sub-path (no barrel), nor the adapters' shared code." },
       { group: NODE, message: "The core must stay runtime-agnostic: no Node built-ins." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Optional peers belong to their own sub-path." },
     ]),
@@ -61,6 +61,13 @@ export default tseslint.config(
     rules: restrict([
       { group: ["../pg", "../pg/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../react", "../react/**", "../vue", "../vue/**", "../shared", "../shared/**"], message: "Sub-paths must not import each other (fs does not use the database adapters' shared code)." },
       { group: ["pg", "drizzle-orm", "drizzle-orm/*", "react", "vue"], message: "Not a dependency of @reactivly/core/fs." },
+    ]),
+  },
+  {
+    // The ESLint plugin: loaded by ESLint, it imports nothing at all.
+    files: ["packages/reactivly/src/eslint/**/*.ts"],
+    rules: restrict([
+      { group: ["*", "**", "../*", "../**", "./*"], message: "@reactivly/core/eslint has no import: ESLint passes the AST." },
     ]),
   },
   {

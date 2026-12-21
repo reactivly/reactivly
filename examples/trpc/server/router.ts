@@ -55,7 +55,7 @@ export const appRouter = t.router({
 
   // Session state × database
   posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(() => ctx.session.posts, { signal });
+    yield* live(ctx.session.posts, { signal });
   }),
   setMinLength: t.procedure
     .input(z.object({ value: z.number().int().min(0).max(20) }))
