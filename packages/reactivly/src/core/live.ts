@@ -8,7 +8,7 @@ import {
   snapshot,
 } from "@solidjs/signals";
 import { diffList } from "./patch.js";
-import type { LiveError, LiveKeyOf, LiveState, LiveUpdate } from "./protocol.js";
+import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
 import { withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
@@ -57,6 +57,11 @@ function copy<T>(value: T): { value: T } | undefined {
     return undefined;
   }
 }
+
+const isEmptyPatch = (patch: LivePatch<unknown>) =>
+  !patch.removed && !patch.updated && !patch.added && !patch.order;
+
+const isEmptyList = (value: unknown) => Array.isArray(value) && value.length === 0;
 
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
@@ -165,11 +170,21 @@ export async function* live<T>(
   // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
   // signal can be mutated in place later, and the base must stay what was sent.
   let sent: { value: T } | undefined;
-  const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> => {
+  // The `refreshing` of the ready value the consumer shows; `undefined` while it shows none.
+  let shown: boolean | undefined;
+  /** What to send for `state`; `undefined` when the consumer already shows exactly that. */
+  const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> | undefined => {
     const base = sent;
+    const was = shown;
     sent = state.status !== "loading" && "value" in state ? copy(state.value as T) : undefined;
+    shown = state.status === "ready" ? state.refreshing : undefined;
     if (state.status !== "ready" || !base) return state;
     const patch = diffList<never>(base.value, state.value, key);
+    const unchanged = patch ? isEmptyPatch(patch) : isEmptyList(base.value) && isEmptyList(state.value);
+    // A new list with the same content (a filtered view whose excluded rows changed): only a
+    // change of `refreshing`, or leaving an error, is worth a message.
+    if (unchanged && was === state.refreshing) return undefined;
+    if (unchanged) return { status: "patch", patch: patch ?? { key }, refreshing: state.refreshing };
     return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;
   };
 
@@ -182,7 +197,8 @@ export async function* live<T>(
       next = undefined;
       if (!state || sameState(last, state)) continue;
       last = state;
-      yield key === undefined ? state : toUpdate(state, key);
+      const update = key === undefined ? state : toUpdate(state, key);
+      if (update) yield update;
     }
   } finally {
     signal?.removeEventListener("abort", stop);

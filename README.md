@@ -197,6 +197,31 @@ of 245 KB ([bench](bench/README.md#patches)).
 To turn on `key` for a procedure that clients already use, ship the clients that apply updates first:
 a client that reads whole states only shows the first list, then breaks on the first patch.
 
+#### A view per subscriber
+
+Each connection can watch its own view of a shared list: filter it in the connection's root, and
+serve the view with `key`.
+
+```ts
+// state shared by every client
+export const [players, setPlayers] = createSignal<Player[]>([]);
+
+// per connection
+export const createSession = (me: string) =>
+  createRoot((dispose) => {
+    const [hidden, setHidden] = createSignal(new Set<string>());
+    const others = createMemo(() => players().filter((p) => p.id !== me && !hidden().has(p.id)));
+    return { others, setHidden, dispose };
+  });
+
+// procedure
+yield* live(() => ctx.session.others(), { signal, key: "id" });
+```
+
+A change of a shared row sends each client a patch of its own view. A change that leaves a view
+as it was (a row it filters out) sends that client nothing: with `key`, a value with the same
+content as what the client already has is not sent again, even as a new array.
+
 ## API
 
 ### `live(fn, options?)` — `@reactivly/core`
@@ -230,7 +255,8 @@ interface LivePatch<Row> {
 - A patch applies to the last value the client received (from a `ready` state, or the value kept by an `error`). It is computed against what was actually sent to this subscriber, so states skipped for a slow consumer do not matter.
 - Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list). Loading and error states are sent as they are.
 - Rows are compared by content (plain objects, arrays, dates), against a copy of what was sent: a row mutated in place is still seen as changed. It works the same for a keyed `createProjection` and for rows read again from a database (a live query). Cost: a few ms per update of 1,000 rows (copy and comparison).
-- Plain JSON: works over tRPC and oRPC, WebSocket and SSE. A `refreshing` state with an unchanged list is an empty patch.
+- A list with the same content as what the client has is not sent again (a new array from a filter, a query re-run with the same rows). An empty patch is sent only when `refreshing` changes, or to leave an error state.
+- Plain JSON: works over tRPC and oRPC, WebSocket and SSE.
 
 ### `applyLiveUpdate(prev, update)`, `applyPatch(list, patch)`, `liveStates(updates)` — `@reactivly/core/client`
 
@@ -374,6 +400,7 @@ Everything else is plain Solid:
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
 | Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
+| Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
 

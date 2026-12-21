@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createProjection, createSignal } from "@solidjs/signals";
+import { createMemo, createProjection, createSignal } from "@solidjs/signals";
 import { live, type LiveState, type LiveUpdate } from "../src/index.js";
 import { diffList } from "../src/core/patch.js";
 import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
@@ -226,6 +226,81 @@ describe("live with key", () => {
     expect(c.updates.slice(2)).toEqual([
       { status: "patch", patch: { key: "id" }, refreshing: true },
       { status: "patch", patch: { key: "id", removed: [11], added: [[2, row(12)]] }, refreshing: false },
+    ]);
+  });
+
+  it("a recompute that ends with the same list still ends the refreshing state", async () => {
+    const [version, setVersion] = createSignal(1);
+    const ctrl = new AbortController();
+    const data = createProjection<Row[]>(
+      async () => {
+        version();
+        await tick(5);
+        return rows(1, 2, 3); // same content every time
+      },
+      [],
+      { key: "id" }
+    );
+    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    await settle(20);
+    setVersion(2);
+    await settle(20);
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.slice(2)).toEqual([
+      { status: "patch", patch: { key: "id" }, refreshing: true },
+      { status: "patch", patch: { key: "id" }, refreshing: false },
+    ]);
+    expect(c.state()).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
+  });
+
+  it("recovering from an error with the same list still sends the ready state", async () => {
+    const [n, setN] = createSignal(1);
+    const data = createProjection<Row[]>(
+      async () => {
+        const v = n();
+        await tick(5);
+        if (v === 2) throw new Error("boom");
+        return rows(1, 2, 3);
+      },
+      [],
+      { key: "id" }
+    );
+    const ctrl = new AbortController();
+    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    await settle(20);
+    setN(2);
+    await settle(20);
+    setN(3);
+    await settle(20);
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.at(-1)).toEqual({ status: "patch", patch: { key: "id" }, refreshing: false });
+    expect(c.state()).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
+  });
+
+  it("a per-subscriber view sends nothing when only rows it leaves out change", async () => {
+    // A shared list, and one subscriber's view of it: every row but its own.
+    const [players, setPlayers] = createSignal<Row[]>(rows(1, 2, 3));
+    const me = 1;
+    const others = createMemo(() => players().filter((p) => p.id !== me));
+    const ctrl = new AbortController();
+    const c = client(live(others, { signal: ctrl.signal, key: "id" }));
+    await settle();
+    setPlayers((prev) => prev.map((p) => (p.id === me ? row(me, "moved") : p))); // new array, same view
+    await settle();
+    setPlayers([]); // empty view…
+    await settle();
+    setPlayers(rows(1)); // …and empty again: nothing to send either
+    await settle();
+    setPlayers([row(1), row(2, "two")]);
+    await settle();
+    ctrl.abort();
+    await c.done;
+    expect(c.updates).toEqual([
+      { status: "ready", value: rows(2, 3), refreshing: false },
+      { status: "ready", value: [], refreshing: false },
+      { status: "ready", value: [row(2, "two")], refreshing: false },
     ]);
   });
 
