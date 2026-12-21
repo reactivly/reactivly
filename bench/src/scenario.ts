@@ -6,17 +6,43 @@
 //   pattern). Every change to the table re-runs every client's query.
 // - "keyed": the same per-client query, invalidated by its own channel: a row trigger notifies
 //   items_<owner>, so a write re-runs only the queries of that owner.
+// Prototypes, on the per-client query (invalidated by the whole table):
+// - "grouped": identical queries (same SQL, same parameters, same table version) share one run.
+// - "gated": automatic debounce. A reader is not re-run while its query is in flight; the
+//   changes that arrive meanwhile make one re-run, as soon as it returns.
+// - "grouped-gated": both.
+// - "sync", "sync-grouped": no async memo. Solid 2 holds the values of the async memos invalidated
+//   together until all of them settle (one "lane"), at a cost that grows faster than their number:
+//   with many readers, nothing is delivered. Here an effect runs the query outside Solid, one at a
+//   time per reader (the changes that arrive meanwhile make one more run), and writes the rows to
+//   a plain signal. "sync-grouped" also shares identical queries.
+// `groups`: how many distinct parameter values the clients use (client i reads owner i % groups).
 import { fork } from "node:child_process";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { createMemo, createRoot, type Accessor } from "@solidjs/signals";
+import {
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  type Accessor,
+} from "@solidjs/signals";
 import pg from "pg";
 import { live } from "@reactivly/core";
-import { createPgListener } from "@reactivly/core/pg";
+import { channelFor, createPgListener } from "@reactivly/core/pg";
 
 export interface ScenarioConfig {
   url: string;
-  scenario: "shared" | "per-client" | "keyed";
+  scenario:
+    | "shared"
+    | "per-client"
+    | "keyed"
+    | "grouped"
+    | "gated"
+    | "grouped-gated"
+    | "sync"
+    | "sync-grouped";
   clients: number;
+  groups: number;
   writes: number; // per second
   seconds: number;
   batch?: number;
@@ -70,20 +96,133 @@ const shared = createMemo(
   { lazy: true },
 );
 
-function perClient(owner: number, keyed = false) {
-  const changes = keyed ? listener.channel(`items_${owner}`) : items$;
-  return createRoot(() =>
-    createMemo(
+/** The table's change counter: the accessor `items$` reads, as a number. */
+const itemsVersion = listener.channel(channelFor("items"));
+
+/* Prototype 1: identical queries of the same table version share one run. */
+const runs = new Map<string, Promise<Row[]>>();
+let runsVersion = -1;
+function grouped(version: number, text: string, params: unknown[]) {
+  if (version < runsVersion) return query(text, params); // a late reader of an older version
+  if (version > runsVersion) {
+    runs.clear(); // results of an older version are never reused
+    runsVersion = version;
+  }
+  const key = `${text}\0${JSON.stringify(params)}`;
+  let run = runs.get(key);
+  if (!run) {
+    run = query(text, params);
+    run.catch(() => runs.get(key) === run && runs.delete(key));
+    runs.set(key, run);
+  }
+  return run;
+}
+
+/* Prototype 2: the version a reader sees moves only while it has no query in flight. */
+function gate(source: Accessor<number>) {
+  const [seen, setSeen] = createSignal(untrackedValue(source), {
+    equals: false,
+  });
+  let latest = untrackedValue(source);
+  let busy = false;
+  createEffect(
+    () => source(),
+    (version) => {
+      latest = version;
+      if (!busy) setSeen(version);
+    },
+  );
+  return {
+    seen,
+    /** Wraps one run of the reader: the next version is released when it settles. */
+    async run<T>(version: number, fn: () => Promise<T>) {
+      busy = true;
+      try {
+        return await fn();
+      } finally {
+        busy = false;
+        // After the value reaches the reader, not before: re-running now would discard it.
+        if (latest !== version) setTimeout(() => !busy && setSeen(latest), 0);
+      }
+    },
+  };
+}
+function untrackedValue(source: Accessor<number>) {
+  try {
+    return source();
+  } catch {
+    return 0; // not computed yet
+  }
+}
+
+const QUERY =
+  "SELECT id, ts FROM items WHERE owner = $1 ORDER BY id DESC LIMIT 20";
+
+/** The rows of a reader, as a plain signal: undefined until the first result. */
+function syncReader(
+  owner: number,
+  grouping: boolean,
+): Accessor<Row[] | undefined> {
+  return createRoot(() => {
+    const [rows, setRows] = createSignal<Row[] | undefined>(undefined, {
+      equals: false,
+    });
+    let running = false;
+    let next: number | undefined;
+    const run = (version: number) => {
+      running = true;
+      const result = grouping
+        ? grouped(version, QUERY, [owner])
+        : query(QUERY, [owner]);
+      result
+        .then(setRows, () => errors++)
+        .finally(() => {
+          running = false;
+          if (next !== undefined) {
+            const v = next;
+            next = undefined;
+            run(v);
+          }
+        });
+    };
+    createEffect(
+      () => itemsVersion(),
+      (version) => {
+        if (running) next = version;
+        else run(version);
+      },
+    );
+    return rows;
+  });
+}
+
+function perClient(owner: number, mode: ScenarioConfig["scenario"]) {
+  if (mode === "sync" || mode === "sync-grouped")
+    return syncReader(owner, mode === "sync-grouped") as Accessor<Row[]>;
+  return createRoot(() => {
+    if (mode === "keyed") {
+      const changes = listener.channel(`items_${owner}`);
+      return createMemo(
+        async () => {
+          changes();
+          return query(QUERY, [owner]);
+        },
+        { lazy: true },
+      );
+    }
+    const gated = mode === "gated" || mode === "grouped-gated";
+    const grouping = mode === "grouped" || mode === "grouped-gated";
+    const g = gated ? gate(itemsVersion) : undefined;
+    return createMemo(
       async () => {
-        changes();
-        return query(
-          "SELECT id, ts FROM items WHERE owner = $1 ORDER BY id DESC LIMIT 20",
-          [owner],
-        );
+        const version = g ? g.seen() : itemsVersion();
+        const run = () =>
+          grouping ? grouped(version, QUERY, [owner]) : query(QUERY, [owner]);
+        return g ? g.run(version, run) : run();
       },
       { lazy: true },
-    ),
-  );
+    );
+  });
 }
 
 /* ---------- Clients ---------- */
@@ -93,17 +232,19 @@ const latency = new Uint32Array(60_001);
 let samples = 0;
 let measuring = false;
 let updates = 0;
+/** Fresh values per client during the run: a client with none was starved. */
+const servedClients = new Uint32Array(config.clients);
 let errors = 0;
 let ready = 0;
 const ctrl = new AbortController();
 
-function subscribe(source: Accessor<Row[]>) {
+function subscribe(source: Accessor<Row[]>, client: number) {
   let lastSeen = Infinity; // first value: the baseline, not a change
   let first = true;
   return (async () => {
     for await (const state of live(source, { signal: ctrl.signal })) {
       if (state.status === "error") errors++;
-      if (state.status !== "ready") continue;
+      if (state.status !== "ready" || state.value === undefined) continue;
       if (first) {
         first = false;
         ready++;
@@ -112,7 +253,8 @@ function subscribe(source: Accessor<Row[]>) {
       }
       if (state.refreshing) continue; // the previous value, while the new one is computed
       updates++;
-      const now = Date.now();
+      if (measuring) servedClients[client]!++;
+      const now = Number(process.hrtime.bigint() / 1_000_000n); // the writer's clock
       for (const row of state.value) {
         if (row.id <= lastSeen) break;
         if (measuring) {
@@ -142,7 +284,8 @@ for (let i = 0; i < config.clients; i++)
     subscribe(
       config.scenario === "shared"
         ? shared
-        : perClient(i, config.scenario === "keyed"),
+        : perClient(i % config.groups, config.scenario),
+      i,
     ),
   );
 while (ready < config.clients) {
@@ -162,7 +305,7 @@ const writer = fork(
     config.url,
     String(config.writes),
     String(config.seconds),
-    String(config.clients),
+    String(config.groups),
   ],
   {
     execArgv: ["--import", "tsx"],
@@ -221,6 +364,10 @@ console.log(
       ? Math.round((loadQueries / written) * 10) / 10
       : null,
     updatesPerSec: Math.round(loadUpdates / (windowMs / 1000)),
+    servedPercent:
+      Math.round(
+        (servedClients.filter((n) => n > 0).length / config.clients) * 1000,
+      ) / 10,
     latency: {
       p50: percentile(0.5),
       p95: percentile(0.95),

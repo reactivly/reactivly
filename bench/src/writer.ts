@@ -20,7 +20,9 @@ while (performance.now() - start < seconds * 1000) {
   while (written < due) {
     await client.query("INSERT INTO items (owner, ts) VALUES ($1, $2)", [
       Math.floor(Math.random() * owners),
-      Date.now(),
+      // The machine's monotonic clock, shared by the processes (Date.now() of two processes can
+      // differ by tens of ms on Windows).
+      Number(process.hrtime.bigint() / 1_000_000n),
     ]);
     written++;
   }

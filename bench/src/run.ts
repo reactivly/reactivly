@@ -2,11 +2,14 @@
 // each scenario in a fresh process and prints a table.
 //
 //   pnpm --filter @reactivly/bench load                       # the default matrix
-//   pnpm --filter @reactivly/bench load shared 1000,10000 10,100 15
-//     → scenario(s) (shared, per-client, keyed), clients, writes per second, seconds per run
+//   pnpm --filter @reactivly/bench load shared 1000,10000 10,100 15 20
+//     → scenario(s), clients, writes per second, seconds per run, distinct parameter values
+//       (default: one per client). Scenarios: shared, per-client, keyed, and the prototypes
+//       grouped, gated, grouped-gated (see scenario.ts).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir, totalmem } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
@@ -18,17 +21,27 @@ const list = <T>(
   fallback: T[],
   map: (s: string) => T,
 ) => (arg ? arg.split(",").map(map) : fallback);
-const [scenarioArg, clientsArg, writesArg, secondsArg] = process.argv.slice(2);
+const [scenarioArg, clientsArg, writesArg, secondsArg, groupsArg] =
+  process.argv.slice(2);
 const scenarios = list(
   scenarioArg,
-  ["shared", "per-client", "keyed"] as const,
+  ["shared", "per-client", "sync", "sync-grouped"] as const,
   (s) => s as ScenarioConfig["scenario"],
 );
 const clientCounts = list(clientsArg, [100, 1_000, 10_000], Number);
 const writeRates = list(writesArg, [10, 100], Number);
 const seconds = Number(secondsArg ?? 15);
+const groupsFor = (clients: number) =>
+  groupsArg ? Math.min(Number(groupsArg), clients) : clients;
 
-const port = 5434;
+// A free port: a server left over by an interrupted run must not make the next one fail.
+const port = await new Promise<number>((resolve, reject) => {
+  const probe = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = probe.address() as { port: number };
+    probe.close(() => resolve(port));
+  });
+  probe.on("error", reject);
+});
 const url = `postgres://postgres:postgres@localhost:${port}/bench`;
 const dir = mkdtempSync(join(tmpdir(), "reactivly-bench-"));
 const server = new EmbeddedPostgres({
@@ -67,7 +80,7 @@ try {
         // A few rows per owner, so that every client's query returns data.
         await admin.query(
           "INSERT INTO items (owner, ts) SELECT g % $1, 0 FROM generate_series(1, $2) g",
-          [clients, Math.max(clients * 5, 1000)],
+          [groupsFor(clients), Math.max(clients * 5, 1000)],
         );
         await admin.query("ANALYZE items");
         await admin.query("DROP TRIGGER IF EXISTS items_owner ON items");
@@ -79,6 +92,7 @@ try {
           url,
           scenario,
           clients,
+          groups: groupsFor(clients),
           writes,
           seconds,
         };
@@ -139,16 +153,17 @@ const rows = results.map((r: R) =>
         r.clients,
         `${r.writes}/s`,
         `**failed: ${r.failed}**`,
-        ...Array(12).fill(""),
+        ...Array(13).fill(""),
       ]
     : [
         r.scenario,
-        r.clients,
+        r.groups < r.clients ? `${r.clients} (${r.groups} groups)` : r.clients,
         `${r.writesPerSec}/s`,
         `${r.connectMs} ms`,
         r.queriesPerSec,
         r.queriesPerWrite,
         r.updatesPerSec,
+        `${r.servedPercent}%`,
         `${r.latency.p50} / ${r.latency.p95} / ${r.latency.p99} ms`,
         `${r.drainMs} ms`,
         `${r.cpuPercent}%`,
@@ -168,6 +183,7 @@ const header = [
   "queries/s",
   "queries/write",
   "updates/s",
+  "served",
   "latency p50 / p95 / p99",
   "drain",
   "CPU",
@@ -187,3 +203,5 @@ writeFileSync(
   new URL("../results.json", import.meta.url),
   JSON.stringify({ machine, results }, null, 2) + "\n",
 );
+// A handle of the stopped server can keep the process alive on Windows.
+process.exit(0);
