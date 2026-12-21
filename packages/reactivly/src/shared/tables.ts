@@ -126,7 +126,13 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   return {
     channel,
     notify,
-    fail: (err) => sinks.forEach((sink) => sink.fail(err)),
+    fail: (err) => {
+      // Notifications batched before the failure must not clear it: only later ones, or recover().
+      clearTimeout(window);
+      window = undefined;
+      pending.clear();
+      sinks.forEach((sink) => sink.fail(err));
+    },
     recover: () => {
       // Pending batched notifications are covered by this re-run.
       clearTimeout(window);

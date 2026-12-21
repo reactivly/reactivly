@@ -164,6 +164,8 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
   /** Tables changed by the transaction being read, notified at its commit. */
   const touched = new Set<string>();
   let reader: Promise<BinlogReader> | undefined;
+  /** A stream was lost: the readers have the error, the next stream to start re-runs them all. */
+  let lost = false;
 
   // The binlog sends the row events of every table; zongji decodes only the tables read now.
   const filters = () => ({
@@ -199,8 +201,9 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
   };
   const stopReader = (closing: Promise<BinlogReader>) => closing.then(dispose, () => {});
 
-  const open = () =>
-    (reader ??= (async () => {
+  const open = (): Promise<BinlogReader> => {
+    if (reader) return reader;
+    const opening: Promise<BinlogReader> = (async () => {
       const { default: ZongJi } = (await import(zongjiModule).catch((err: unknown) => {
         throw new Error('The binlog mode of @reactivly/core/mysql needs "@vlasky/zongji": install it, or use mode "triggers"', { cause: err });
       })) as ZongJiModule;
@@ -222,28 +225,45 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
         if (reader) stopReader(reader);
         reader = undefined;
         touched.clear();
+        lost = true;
         channels.fail(err);
         if (config.reconnect !== false && !closed && channels.active().length > 0) retry.schedule();
       });
       return z;
     })().catch((err: unknown) => {
-      reader = undefined;
+      if (reader === opening) reader = undefined; // a late failure must not clear a newer stream
       throw err;
-    }));
+    });
+    return (reader = opening);
+  };
+
+  /**
+   * Opens the stream if needed and sets its filters to the tables read now. Re-runs every reader
+   * if a stream was lost before, unless this one was retired meanwhile (its last reader left).
+   */
+  const run = async () => {
+    const opening = open();
+    const z = await opening;
+    if (reader !== opening) return;
+    z.start(filters()); // already running: updates the filters
+    if (lost) {
+      lost = false;
+      channels.recover();
+    }
+  };
 
   let closed = false;
   /** Opens a new stream for the tables read now, then re-runs every reader. */
   const retry = createRetry(async () => {
     if (closed || channels.active().length === 0) return;
-    (await open()).start(filters());
-    channels.recover();
+    await run();
   }, config.reconnect || {});
 
   const channels = createChannels(
     {
       async start() {
         try {
-          (await open()).start(filters()); // already running: updates the filters
+          await run();
         } catch (err) {
           if (config.reconnect !== false && !closed) retry.schedule(); // the error reaches the readers meanwhile
           throw err;
@@ -256,6 +276,7 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
         const closing = reader;
         reader = undefined;
         touched.clear();
+        lost = false; // no reader left to recover
         await stopReader(closing);
       },
     },

@@ -238,6 +238,42 @@ describe("createPgListener", () => {
     await listener.close();
   });
 
+  it("creates no client after close()", async () => {
+    const pool = clients();
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: fast });
+    await listener.close();
+    const reader = observeChannel(listener.channel("a"));
+    await settle(60);
+    expect(pool.made).toHaveLength(0);
+    expect(reader.last()).toMatchObject({ status: "error" });
+    await reader.stop();
+  });
+
+  it("UNLISTENs a channel whose last reader left while it was being LISTENed", async () => {
+    const pool = clients();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const listener = createPgListener({
+      client: () => {
+        const c = pool.make();
+        c.connect = async () => {
+          c.connects++;
+          await gate;
+        };
+        return c;
+      },
+      batch: 0,
+      reconnect: fast,
+    });
+    const reader = observeChannel(listener.channel("a"));
+    await settle();
+    await reader.stop(); // before the connection is up
+    release();
+    await settle();
+    expect(pool.last().queries.at(-1)).toBe('UNLISTEN "a"'); // the LISTEN does not outlive its reader
+    await listener.close();
+  });
+
   it("reconnect: false gives up at the first loss", async () => {
     const pool = clients();
     const listener = createPgListener({ client: pool.make, batch: 0, reconnect: false });

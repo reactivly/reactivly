@@ -129,6 +129,22 @@ describe("createSqliteListener, failures", () => {
       listener.close();
     });
 
+  it("polls again for a reader that comes after the last one left", async () => {
+    app.exec(changesTriggerSql(items));
+    const { listener, stats } = listen("triggers", 50);
+    const first = observe(listener, items);
+    await until(() => first.runs() === 1);
+    await first.stop();
+    const second = observe(listener, items);
+    await until(() => second.runs() === 1);
+    await sleep(100);
+    const before = stats.queries;
+    await sleep(300); // no write, no file event: only the polling queries
+    expect(stats.queries).toBeGreaterThan(before + 2);
+    await second.stop();
+    listener.close();
+  });
+
   it("a failing first read is retried by the polling", async () => {
     app.exec(changesTriggerSql(items));
     const { listener, stats } = listen("triggers", 50);

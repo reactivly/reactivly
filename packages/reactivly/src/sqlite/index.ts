@@ -124,6 +124,7 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
   };
 
   const check = async () => {
+    if (!poll) return; // stopped: nothing to check, nothing to watch
     const run = generation;
     if (!watcher) armWatcher(); // lost with an error: watch again
     const version = firstValue((await query("PRAGMA data_version"))[0]);
@@ -197,7 +198,9 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
     watcher?.close();
     watcher = undefined;
     clearInterval(poll);
+    poll = undefined;
     clearTimeout(timer);
+    again = false;
     dataVersion = undefined;
     seen.clear();
     failed = false;

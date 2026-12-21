@@ -45,6 +45,9 @@ export function watchFile(path: string, options: WatchFileOptions = {}): Accesso
 
         const failed = (err: unknown) => {
           if (closed) return;
+          // Reads and change events from before the failure must not clear it.
+          latestRead++;
+          clearTimeout(timer);
           next({ error: err });
           watcher?.close();
           watcher = undefined;

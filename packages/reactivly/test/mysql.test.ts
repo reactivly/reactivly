@@ -208,6 +208,23 @@ describe("createMysqlListener, binlog mode", () => {
     await reader.stop();
   });
 
+  it("reconnect: false: a later reader reopens the stream and re-runs the readers that had the error", async () => {
+    const listener = binlog({ reconnect: false });
+    const a = observe(listener, items);
+    await until(() => a.runs() === 1);
+    await sleep(200);
+    const [rows] = await app.query("SHOW PROCESSLIST");
+    const dump = (rows as { Id: number; Command: string }[]).find((r) => r.Command.startsWith("Binlog Dump"))!;
+    await app.query(`KILL ${dump.Id}`);
+    await until(() => a.states.some((s) => s.status === "error"));
+    await sleep(300);
+    expect(a.runs()).toBe(1); // no retry
+    const b = observe(listener, "other");
+    await until(() => a.states.at(-1)?.status === "ready" && a.runs() === 2);
+    await b.stop();
+    await a.stop();
+  });
+
   it("sends a connection error to the readers", async () => {
     const listener = binlog({ connection: { ...connection(), password: "wrong" } });
     const reader = observe(listener, items);

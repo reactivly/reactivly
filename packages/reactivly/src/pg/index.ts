@@ -115,8 +115,10 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     } else lostFor = err;
   };
 
-  const connect = () =>
-    (connecting ??= (async () => {
+  const connect = (): Promise<ListenClient> => {
+    if (connecting) return connecting;
+    const attempt: Promise<ListenClient> = (async () => {
+      if (closed) throw new Error("The PostgreSQL listener is closed");
       if (lostFor !== undefined) throw lostFor;
       const c = makeClient();
       c.on("notification", (msg) => {
@@ -128,21 +130,29 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       try {
         await c.connect();
       } catch (err) {
-        client = undefined;
+        if (client === c) client = undefined; // a late rejection must not clear a newer client
         c.end().catch(() => {});
         throw err;
       }
       return c;
     })().catch((err: unknown) => {
-      connecting = undefined;
+      if (connecting === attempt) connecting = undefined;
       throw err;
-    }));
+    });
+    return (connecting = attempt);
+  };
+
+  /** LISTENs to a channel, unless its last reader left meanwhile (its UNLISTEN may have run first). */
+  const listen = async (c: ListenClient, name: string) => {
+    await c.query(`LISTEN ${quoteIdent(name)}`);
+    if (!channels.active().includes(name)) await c.query(`UNLISTEN ${quoteIdent(name)}`);
+  };
 
   /** Reconnects, listens to every channel read now, then re-runs every reader. */
   const retry = createRetry(async () => {
     if (closed || channels.active().length === 0) return;
     const c = await connect();
-    for (const name of channels.active()) await c.query(`LISTEN ${quoteIdent(name)}`);
+    for (const name of channels.active()) await listen(c, name);
     channels.recover();
   }, config.reconnect || {});
 
@@ -150,7 +160,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     {
       async start(name) {
         try {
-          await (await connect()).query(`LISTEN ${quoteIdent(name)}`);
+          await listen(await connect(), name);
         } catch (err) {
           if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
           throw err;
