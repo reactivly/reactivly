@@ -43,6 +43,29 @@ describe("watchFile", () => {
     expect(values(states)).toEqual(["one", "two", "three", "four"]);
   });
 
+  it("recovers when a deleted file comes back", async () => {
+    const file = join(dir, "data.txt");
+    await writeFile(file, "one");
+    const content = watchFile(file, { reconnect: { minDelay: 20, maxDelay: 80 } });
+    const ctrl = new AbortController();
+    const states: LiveState<string>[] = [];
+    const done = (async () => {
+      for await (const s of live(content, { signal: ctrl.signal })) states.push(s);
+    })();
+    await settle(100);
+    await rm(file);
+    await settle(300);
+    expect(states.at(-1)).toMatchObject({ status: "error", value: "one" });
+    await writeFile(file, "two");
+    await settle(300);
+    expect(states.at(-1)).toEqual({ status: "ready", value: "two", refreshing: false });
+    await writeFile(file, "three"); // watched again
+    await settle(200);
+    ctrl.abort();
+    await done;
+    expect(values(states)).toEqual(["one", "two", "three"]);
+  });
+
   it("reports a missing file as an error", async () => {
     const content = watchFile(join(dir, "missing.txt"));
     const ctrl = new AbortController();

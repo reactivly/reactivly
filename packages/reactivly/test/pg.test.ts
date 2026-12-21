@@ -29,7 +29,49 @@ class FakeClient implements ListenClient {
   fail(err: Error) {
     this.handlers.error?.forEach((h) => h(err));
   }
+  end_() {
+    this.handlers.end?.forEach((h) => h(undefined));
+  }
 }
+
+/** Creates fake clients on demand; `refuse` makes the next connections fail. */
+function clients() {
+  const made: FakeClient[] = [];
+  const state = { refuse: 0 };
+  const make = () => {
+    const client = new FakeClient();
+    if (state.refuse > 0) {
+      state.refuse--;
+      client.connect = async () => {
+        client.connects++;
+        throw new Error("connection refused");
+      };
+    }
+    made.push(client);
+    return client;
+  };
+  return { made, state, make, last: () => made.at(-1)! };
+}
+
+/** Observes a channel through live(). */
+function observeChannel(read: () => number) {
+  const ctrl = new AbortController();
+  const states: LiveState<number>[] = [];
+  const done = (async () => {
+    for await (const s of live(read, { signal: ctrl.signal })) states.push(s);
+  })();
+  return {
+    states,
+    last: () => states.at(-1),
+    async stop() {
+      ctrl.abort();
+      await done;
+      await settle();
+    },
+  };
+}
+
+const fast = { minDelay: 10, maxDelay: 40 };
 
 const items = pgTable("items", { id: serial("id").primaryKey(), name: text("name") });
 
@@ -133,5 +175,83 @@ describe("createPgListener", () => {
     ctrl.abort();
     await done;
     expect(states.at(-1)).toEqual({ status: "error", error: { message: "connection lost" }, value: 0 });
+    await settle(100);
+    expect(client.connects).toBe(1); // a client instance cannot reconnect
+  });
+
+  it("reconnects: LISTEN again on a new client, then every reader re-runs", async () => {
+    const pool = clients();
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: fast });
+    const a = observeChannel(listener.channel("a"));
+    const b = observeChannel(listener.channel("b"));
+    await settle();
+    const first = pool.last();
+    expect(first.queries).toEqual(['LISTEN "a"', 'LISTEN "b"']);
+
+    first.fail(new Error("connection lost"));
+    await settle();
+    expect(a.states).toContainEqual({ status: "error", error: { message: "connection lost" }, value: 0 });
+    expect(first.ended).toBe(true);
+
+    await settle(60);
+    const second = pool.last();
+    expect(second).not.toBe(first);
+    expect(second.queries.sort()).toEqual(['LISTEN "a"', 'LISTEN "b"']);
+    expect(a.last()).toEqual({ status: "ready", value: 1, refreshing: false }); // changes may be missed: re-run
+    expect(b.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+
+    first.notify("a"); // the old connection is ignored
+    second.notify("b");
+    await settle();
+    expect(a.last()).toMatchObject({ value: 1 });
+    expect(b.last()).toMatchObject({ value: 2 });
+
+    second.end_(); // ended without an error (server restart)
+    await settle(60);
+    expect(pool.made).toHaveLength(3);
+    expect(a.last()).toEqual({ status: "ready", value: 2, refreshing: false });
+
+    await a.stop();
+    await b.stop();
+    await listener.close();
+    expect(pool.last().ended).toBe(true);
+  });
+
+  it("retries a refused connection with a growing delay, and stops with the last reader", async () => {
+    const pool = clients();
+    pool.state.refuse = 3;
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: { minDelay: 10, maxDelay: 1000 } });
+    const reader = observeChannel(listener.channel("a"));
+    await settle();
+    expect(reader.last()).toMatchObject({ status: "error", error: { message: "connection refused" } });
+    await settle(200); // 10, 20, 40 ms (±25%)
+    expect(pool.made).toHaveLength(4);
+    expect(reader.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+
+    pool.state.refuse = 100;
+    pool.last().fail(new Error("connection lost"));
+    await settle(30);
+    const attempts = pool.made.length;
+    await reader.stop();
+    await settle(300);
+    expect(pool.made.length).toBeLessThanOrEqual(attempts + 1); // no reader: no more attempts
+    await listener.close();
+  });
+
+  it("reconnect: false gives up at the first loss", async () => {
+    const pool = clients();
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: false });
+    const reader = observeChannel(listener.channel("a"));
+    await settle();
+    pool.last().fail(new Error("connection lost"));
+    await settle(100);
+    expect(pool.made).toHaveLength(1);
+    expect(reader.last()).toMatchObject({ status: "error" });
+    await reader.stop();
+    const again = observeChannel(listener.channel("b"));
+    await settle();
+    expect(again.last()).toMatchObject({ status: "error", error: { message: "connection lost" } });
+    await again.stop();
+    await listener.close();
   });
 });

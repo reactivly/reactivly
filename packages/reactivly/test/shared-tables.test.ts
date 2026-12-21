@@ -100,6 +100,28 @@ describe("createChannels", () => {
     await broken.stop();
   });
 
+  it("recovers after fail(): recover() re-runs every reader, and so does a notification", async () => {
+    const channels = createChannels({ start: () => {}, stop: () => {} });
+    const a = observe(channels.channel("a"));
+    const b = observe(channels.channel("b"));
+    await settle();
+    channels.fail(new Error("connection lost"));
+    await settle();
+    expect(a.states.at(-1)).toMatchObject({ status: "error", value: 0 });
+    channels.recover();
+    await settle();
+    expect(a.states.at(-1)).toEqual({ status: "ready", value: 1, refreshing: false });
+    expect(b.states.at(-1)).toEqual({ status: "ready", value: 1, refreshing: false });
+
+    channels.fail(new Error("again"));
+    await settle();
+    channels.notify("a");
+    await settle();
+    expect(a.states.at(-1)).toEqual({ status: "ready", value: 2, refreshing: false });
+    await a.stop();
+    await b.stop();
+  });
+
   it("batch: a window that does not move, so a steady stream still flushes", async () => {
     const channels = createChannels({ start: () => {}, stop: () => {} }, { batch: 200 });
     const reads = observe(channels.channel("items"));
