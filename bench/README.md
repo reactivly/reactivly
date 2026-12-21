@@ -101,21 +101,21 @@ undefined
 
 # Load test: database → server
 
-| live-query | 1000 (20 groups) | 10/s | 763 ms | 198 | 20 | 9905 | 100% | 28 / 45 / 61 ms | 67 ms | 28% | 28 ms | 10 | 19.6 / 20.3 MB | 132.1 MB | 9.1 KB | 0 |
-| live-query | 1000 (20 groups) | 100/s | 945 ms | 626 | 6.3 | 31280 | 100% | 24 / 47 / 65 ms | 67 ms | 53% | 31 ms | 10 | 19.6 / 20.3 MB | 135.6 MB | 9.1 KB | 0 |
-| live-query | 10000 (20 groups) | 10/s | 2046 ms | 123 | 12.5 | 61360 | 100% | 143 / 280 / 484 ms | 245 ms | 98% | 213 ms | 10 | 84.9 / 85.5 MB | 372.1 MB | 7.6 KB | 0 |
-| live-query | 10000 (20 groups) | 98/s | 1953 ms | 97 | 1 | 47972 | 100% | 207 / 580 / 728 ms | 103 ms | 99% | 546 ms | 10 | 84.8 / 85.5 MB | 340 MB | 7.6 KB | 0 |
-| live-query | 1000 | 10/s | 1647 ms | 7886 | 798.1 | 7820 | 100% | 63 / 148 / 181 ms | 268 ms | 116% | 16 ms | 990 | 23.3 / 24.3 MB | 147.2 MB | 12.9 KB | 0 |
-| live-query | 1000 | 99/s | 890 ms | 6015 | 60.9 | 5949 | 100% | 88 / 237 / 328 ms | 636 ms | 105% | 20 ms | 990 | 23.3 / 24.7 MB | 141 MB | 12.9 KB | 0 |
-| live-query | 10000 | 10/s | 35478 ms | 7549 | 762.6 | 6885 | 100% | 668 / 1417 / 1580 ms | 3006 ms | 115% | 17 ms | 9990 | 119 / 135.1 MB | 660.9 MB | 11.1 KB | 0 |
-| live-query | 10000 | 100/s | 30694 ms | 8117 | 81.4 | 7452 | 100% | 651 / 1403 / 1621 ms | 2831 ms | 116% | 16 ms | 9990 | 119 / 135 MB | 660.5 MB | 11.1 KB | 0 |
+| live-query | 1000 (20 groups) | 10/s | 677 ms | 198 | 20 | 9917 | 100% | 23 / 29 / 37 ms | 82 ms | 14% | 23 ms | 10 | 19.2 / 19.9 MB | 133.3 MB | 8.7 KB | 0 |
+| live-query | 1000 (20 groups) | 100/s | 446 ms | 719 | 7.2 | 35952 | 100% | 20 / 40 / 44 ms | 48 ms | 41% | 24 ms | 10 | 19.2 / 18.7 MB | 138.3 MB | 8.7 KB | 0 |
+| live-query | 10000 (20 groups) | 10/s | 1185 ms | 117 | 12.1 | 57707 | 100% | 145 / 871 / 1288 ms | 1302 ms | 89% | 452 ms | 10 | 82.3 / 81.7 MB | 226.3 MB | 7.3 KB | 0 |
+| live-query | 10000 (20 groups) | 99/s | 3223 ms | 101 | 1 | 49691 | 100% | 199 / 409 / 502 ms | 428 ms | 111% | 308 ms | 10 | 82.3 / 83 MB | 352.9 MB | 7.3 KB | 0 |
+| live-query | 1000 | 10/s | 585 ms | 9599 | 968.7 | 9539 | 100% | 63 / 151 / 232 ms | 171 ms | 108% | 22 ms | 990 | 22.6 / 23.4 MB | 146.9 MB | 12.2 KB | 0 |
+| live-query | 1000 | 100/s | 681 ms | 9254 | 92.8 | 9188 | 100% | 57 / 112 / 149 ms | 223 ms | 118% | 13 ms | 990 | 22.6 / 23.4 MB | 138.2 MB | 12.2 KB | 0 |
+| live-query | 10000 | 10/s | 2391 ms | 8531 | 862.2 | 7867 | 100% | 552 / 1571 / 1809 ms | 2031 ms | 108% | 19 ms | 9990 | 113.9 / 124.6 MB | 560.1 MB | 10.6 KB | 0 |
+| live-query | 10000 | 100/s | 2407 ms | 10492 | 105.2 | 9827 | 100% | 513 / 1027 / 1199 ms | 1936 ms | 117% | 15 ms | 9990 | 113.9 / 124.2 MB | 445.7 MB | 10.6 KB | 0 |
 
-Every client is served in every run. With 20 distinct parameters, 10,000 clients cost 1 to 13
-queries per write, 140 to 210 ms latency at the median, 85 MB of heap. With one parameter per
-client, the database is the limit (about 8,000 queries/s) but every client is served, 650 ms at the
-median at 10,000 clients, against nothing delivered with async memos. One cost remains: 10,000
-queries waiting for their _first_ value at the same time take 30 to 35 s to connect (Solid holds
-pending first values together, as it holds async memos); with 20 distinct parameters, 2 s.
+Every client is served in every run. With 20 distinct parameters, 10,000 clients cost 1 to 12
+queries per write, 145 to 200 ms latency at the median, 83 MB of heap. With one parameter per
+client, the database is the limit (about 9,000 queries/s) but every client is served, 510 to
+550 ms at the median at 10,000 clients, against nothing delivered with async memos. 10,000
+distinct queries connect in 2.4 s: `live()` reads a live query's state directly, never a pending
+promise (10,000 pending first values form one Solid lane: 30 to 35 s, see `repro/`).
 
 ## Reading
 

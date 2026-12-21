@@ -8,7 +8,7 @@ import {
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
-import { reportWaiting } from "./waiting.js";
+import { insideLive, reportWaiting } from "./waiting.js";
 
 /** What a live query can take as arguments: values compared by content. */
 export type LiveQueryKey =
@@ -70,7 +70,16 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
       createRoot((dispose) => {
         const [state, setState] = createSignal<State<T>>(
           { status: "loading" },
-          { equals: false },
+          {
+            equals: false,
+            // The last reader left (`live()` reads the state, a Solid composition reads it
+            // through `read`). Released after the current flush, unless a reader comes back
+            // meanwhile (a reader moving to another key, then back).
+            unobserved: () => {
+              idle = true;
+              queueMicrotask(() => idle && !disposed && dispose());
+            },
+          },
         );
         let last: { current: T } | undefined;
         let running = false;
@@ -151,14 +160,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
               rejectFirst = reject;
             })) as unknown as T;
           },
-          {
-            // The last reader left. Released after the current flush, unless a reader comes
-            // back meanwhile (a reader moving to another key, then back).
-            unobserved: () => {
-              idle = true;
-              queueMicrotask(() => idle && !disposed && dispose());
-            },
-          },
+          { lazy: true },
         );
         let idle = false;
         run();
@@ -166,7 +168,13 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           read: () => {
             idle = false;
             if (untrack(state).status === "loading") reportWaiting();
-            return read();
+            if (!insideLive()) return read();
+            // Read by `live()`: the state itself, never a pending promise. Not loaded yet: reported
+            // above, and `live()` sends "loading" instead of this value.
+            const current = state();
+            if (current.status === "ready") return current.value;
+            if (current.status === "error") throw current.error;
+            return undefined as T;
           },
         };
       }),

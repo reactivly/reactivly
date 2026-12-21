@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createRoot, createSignal } from "@solidjs/signals";
+import { createEffect, createMemo, createRoot, createSignal } from "@solidjs/signals";
 import { createLiveQuery, live, type LiveState } from "../src/index.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -224,6 +224,63 @@ describe("createLiveQuery", () => {
     await b.done;
     expect(runs).toBe(2);
     expect(b.states.at(-1)).toEqual(ready(2));
+  });
+
+  it("composes with Solid: a memo over a live query loads, follows it, and releases it", async () => {
+    const [n, setN] = createSignal(1);
+    let runs = 0;
+    const query = createLiveQuery(async (factor: number) => {
+      const value = n();
+      runs++;
+      await tick(5);
+      return value * factor;
+    });
+    const ctrl = new AbortController();
+    const { states, done } = collect(
+      live(
+        () => createRoot(() => createMemo(() => query(10) + 1))(),
+        { signal: ctrl.signal },
+      ),
+    );
+    await settle(15);
+    setN(2);
+    await settle(15);
+    ctrl.abort();
+    await done;
+    expect(states.filter((s) => s.status === "ready" && !s.refreshing)).toEqual([ready(11), ready(21)]);
+    await settle();
+    setN(3); // no reader left: nothing runs
+    await settle(15);
+    expect(runs).toBe(2);
+  });
+
+  it("composes with Solid outside live: a memo read by an effect", async () => {
+    const query = createLiveQuery(async (x: number) => {
+      await tick(5);
+      return x * 2;
+    });
+    const seen: number[] = [];
+    const dispose = createRoot((dispose) => {
+      const doubled = createMemo(() => query(4));
+      createEffect(doubled, (v) => void seen.push(v));
+      return dispose;
+    });
+    await settle(15);
+    dispose();
+    expect(seen).toEqual([8]);
+  });
+
+  it("loads when the read transforms the value (no error before the first value)", async () => {
+    const list = createLiveQuery(async () => {
+      await tick(5);
+      return ["a", "b"];
+    });
+    const ctrl = new AbortController();
+    const { states, done } = collect(live(() => list().length, { signal: ctrl.signal }));
+    await settle(15);
+    ctrl.abort();
+    await done;
+    expect(states).toEqual([{ status: "loading" }, ready(2)]);
   });
 
   it("must be declared outside any root", () => {

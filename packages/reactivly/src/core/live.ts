@@ -97,16 +97,33 @@ export async function* live<T>(
 
   // A read of a live query for arguments not loaded yet: Solid keeps showing the previous
   // value without calling it pending. Report it as refreshing, as for a pending async memo.
+  // A live query read before its first value reports it: the compute sends "loading" (or the
+  // previous value, refreshing) instead of what `fn` returned.
+  let notLoaded = false;
   const onWaiting = () => {
+    notLoaded = true;
     if (lastValue && (next ?? last)?.status === "ready")
       push({ status: "ready", value: lastValue.value, refreshing: true });
   };
   const tracked = () => withWaiting(onWaiting, fn);
+  const waitingState = (): LiveState<T> =>
+    lastValue
+      ? { status: "ready", value: lastValue.value, refreshing: true }
+      : { status: "loading" };
 
   const dispose = createRoot((dispose) => {
     const loading = createLoadingBoundary(
       (): LiveState<T> => {
-        const value = read(tracked);
+        notLoaded = false;
+        let value: T;
+        try {
+          value = read(tracked);
+        } catch (error) {
+          // `fn` failed on the `undefined` of a live query not loaded yet (`.length`…).
+          if (notLoaded) return waitingState();
+          throw error;
+        }
+        if (notLoaded) return waitingState();
         return { status: "ready", value, refreshing: isPending(() => track(tracked)) };
       },
       (): LiveState<T> => ({ status: "loading" })

@@ -217,11 +217,11 @@ un cache limité à la requête HTTP. On déclare avec `createLiveQuery`, on env
 
 ## Questions ouvertes
 
-1. **La première valeur** : pour qu'une lecture se compose avec Solid avant le premier résultat,
-   elle doit être « en attente » (une promesse). Si 10 000 lecteurs attendent ensemble, ces
-   attentes forment une lane (28 s mesurées au lieu de 0,1 s). Avec le partage, ils attendent
-   beaucoup moins de requêtes distinctes, et `live()` peut lire l'état directement sans passer
-   par la promesse ; à mesurer.
+1. **La première valeur** (résolu) : 10 000 lectures en attente de leur première valeur formaient
+   une lane (30 à 35 s de connexion). `live()` lit désormais l'état d'une live query directement :
+   avant sa première valeur, elle renvoie `undefined` et le signale, et `live()` envoie `loading`.
+   Connexion de 10 000 requêtes distinctes : 2,4 s. La composition dans un `createMemo` garde la
+   promesse attendue par Solid.
 2. **Le coût des lanes** : est-ce connu de Solid 2, ou un bug à signaler en amont ? Je le
    reproduirais d'abord dans un exemple minimal sans reactivly.
 
