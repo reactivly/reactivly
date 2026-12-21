@@ -9,7 +9,10 @@ export interface ReconnectOptions {
 }
 
 export interface Retry {
-  /** Runs the task after the current delay, unless an attempt is already scheduled. */
+  /**
+   * Runs the task after the current delay, unless an attempt is already scheduled. During an
+   * attempt, waits for its outcome: a failure schedules the next one with a longer delay.
+   */
   schedule(): void;
   /** Cancels the scheduled attempt and resets the delay. */
   cancel(): void;
@@ -24,21 +27,39 @@ export function createRetry(task: () => Promise<unknown>, options: ReconnectOpti
   let delay = minDelay;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
+  let running = false;
+  /** Requested during an attempt: decided by its outcome. */
+  let again = false;
 
   const schedule = () => {
+    if (running) {
+      again = true;
+      return;
+    }
     if (timer) return;
     const run = generation;
     timer = setTimeout(() => {
       timer = undefined;
-      task().then(
-        () => {
-          if (run === generation) delay = minDelay;
-        },
-        () => {
-          if (run !== generation) return;
+      running = true;
+      again = false;
+      const settled = (ok: boolean) => {
+        running = false;
+        if (run !== generation) {
+          // Cancelled during the attempt: only a request made since then counts.
+          if (again) schedule();
+          return;
+        }
+        if (ok) {
+          delay = minDelay;
+          if (again) schedule();
+        } else {
           delay = Math.min(maxDelay, delay * 2);
           schedule();
         }
+      };
+      task().then(
+        () => settled(true),
+        () => settled(false)
       );
     }, delay * (0.75 + Math.random() * 0.5));
   };
@@ -50,6 +71,7 @@ export function createRetry(task: () => Promise<unknown>, options: ReconnectOpti
       clearTimeout(timer);
       timer = undefined;
       delay = minDelay;
+      again = false;
     },
   };
 }

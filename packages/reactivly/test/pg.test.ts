@@ -266,6 +266,76 @@ describe("createPgListener", () => {
     await listener.close();
   });
 
+  it("LISTENs the channels of readers that came during a reconnection before re-running them", async () => {
+    const pool = clients();
+    let release!: () => void;
+    const hooks: { onListenA?: () => void } = {};
+    let n = 0;
+    const listener = createPgListener({
+      client: () => {
+        const c = pool.make();
+        if (++n === 2) {
+          const query = c.query.bind(c);
+          c.query = async (sql) => {
+            if (sql === 'LISTEN "a"') {
+              hooks.onListenA?.();
+              await new Promise<void>((r) => (release = r));
+            }
+            return query(sql);
+          };
+        }
+        return c;
+      },
+      batch: 0,
+      reconnect: fast,
+    });
+    const a = observeChannel(listener.channel("a"));
+    await settle();
+    let b: ReturnType<typeof observeChannel> | undefined;
+    hooks.onListenA = () => (b = observeChannel(listener.channel("b"))); // joins while "a" is LISTENed again
+    pool.last().fail(new Error("connection lost"));
+    await settle(60);
+    expect(a.last()?.status).toBe("error");
+    release();
+    await settle();
+    const second = pool.last();
+    // Recovered only once "b" is LISTENed by the reconnection itself.
+    expect(second.queries.filter((q) => q === 'LISTEN "b"').length).toBeGreaterThanOrEqual(1);
+    expect(a.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+    second.notify("b");
+    await settle();
+    expect(b!.last()).toMatchObject({ status: "ready" });
+    await a.stop();
+    await b!.stop();
+    await listener.close();
+  });
+
+  it("waits longer each time a new connection is lost while it LISTENs again", async () => {
+    const pool = clients();
+    let n = 0;
+    const listener = createPgListener({
+      client: () => {
+        const c = pool.make();
+        if (++n > 1)
+          c.query = async (sql) => {
+            c.queries.push(sql);
+            c.fail(new Error("lost again"));
+          };
+        return c;
+      },
+      batch: 0,
+      reconnect: { minDelay: 10, maxDelay: 1000 },
+    });
+    const reader = observeChannel(listener.channel("a"));
+    await settle();
+    pool.last().fail(new Error("connection lost"));
+    await settle(250); // 10, 20, 40, 80 ms (±25%): about 4 attempts, not 20
+    expect(pool.made.length - 1).toBeLessThanOrEqual(5);
+    expect(reader.last()).toMatchObject({ status: "error" });
+    await reader.stop();
+    await listener.close();
+  });
+
   it("works with a client that has no end event", async () => {
     const pool = clients();
     const listener = createPgListener({

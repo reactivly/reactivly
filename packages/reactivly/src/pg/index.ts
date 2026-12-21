@@ -159,8 +159,18 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const retry = createRetry(async () => {
     if (closed || channels.active().length === 0) return;
     const c = await connect();
-    for (const name of channels.active()) await listen(c, name);
-    if (client !== c) return; // lost again meanwhile: the readers keep the error, the retry goes on
+    // Every channel read when the readers re-run, including those of readers that came meanwhile.
+    const listened = new Set<string>();
+    for (;;) {
+      const todo = channels.active().filter((name) => !listened.has(name));
+      if (todo.length === 0) break;
+      for (const name of todo) {
+        await listen(c, name);
+        listened.add(name);
+      }
+    }
+    // Lost again meanwhile: the readers keep the error, and the next attempt waits longer.
+    if (client !== c) throw new Error("The PostgreSQL listener connection was lost again");
     channels.recover();
   }, config.reconnect || {});
 
