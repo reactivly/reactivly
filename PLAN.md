@@ -6,31 +6,31 @@
 
 ## 1. Principes
 
-| Sujet | Décision |
-|---|---|
-| Moteur réactif | `@solidjs/signals`, **utilisé tel quel** par les utilisateurs. Pas de `signal`, `derived` ou `source` maison |
-| Ce qu'on ajoute | Seulement ce qui est nécessaire, ou qui apporte un gain net en DX : le pont `live`, les adaptateurs de sources externes, les hooks client |
-| Transport | Aucun lien avec tRPC ni oRPC. Les utilisateurs configurent leur transport eux-mêmes |
-| Format commun | `AsyncGenerator` + `AbortSignal`, accepté par les subscriptions tRPC v11 et les handlers oRPC |
+| Sujet                     | Décision                                                                                                                                                                                                               |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Moteur réactif            | `@solidjs/signals`, **utilisé tel quel** par les utilisateurs. Pas de `signal`, `derived` ou `source` maison                                                                                                           |
+| Ce qu'on ajoute           | Seulement ce qui est nécessaire, ou qui apporte un gain net en DX : le pont `live`, les adaptateurs de sources externes, les hooks client                                                                              |
+| Transport                 | Aucun lien avec tRPC ni oRPC. Les utilisateurs configurent leur transport eux-mêmes                                                                                                                                    |
+| Format commun             | `AsyncGenerator` + `AbortSignal`, accepté par les subscriptions tRPC v11 et les handlers oRPC                                                                                                                          |
 | Portée (global / session) | **Lexicale** : une primitive créée au niveau du module est globale ; une primitive créée dans le `createRoot` d'une connexion est propre à cette connexion. Pas d'`AsyncLocalStorage`, pas de contexte Solid implicite |
-| Dépendance Solid | `@solidjs/signals` en **peerDependency** : une seule instance du runtime, sinon le suivi des dépendances se casse entre paquets |
-| Couplage | On assume le couplage à Solid 2. Pas d'enveloppe pour pouvoir changer de moteur |
-| Mutations | Rien à fournir : mutations tRPC/oRPC classiques qui appellent les setters Solid |
-| Ce qu'on abandonne | Le serveur WS et le client maison de `main`, `defineEndpoint`, `queries.ts`, `mutations.ts`, l'ancien `server-pg`, RxJS |
-| Ce qu'on garde de `main` | Le monorepo pnpm (pour les exemples), changesets, le workflow de release. Turbo est supprimé |
-| Publication | **Un seul paquet `@reactivly/core`**, découpé en sous-chemins (`@reactivly/core`, `@reactivly/core/pg`, `@reactivly/core/fs`, `@reactivly/core/react`, `@reactivly/core/vue`). Voir la section 6 |
+| Dépendance Solid          | `@solidjs/signals` en **peerDependency** : une seule instance du runtime, sinon le suivi des dépendances se casse entre paquets                                                                                        |
+| Couplage                  | On assume le couplage à Solid 2. Pas d'enveloppe pour pouvoir changer de moteur                                                                                                                                        |
+| Mutations                 | Rien à fournir : mutations tRPC/oRPC classiques qui appellent les setters Solid                                                                                                                                        |
+| Ce qu'on abandonne        | Le serveur WS et le client maison de `main`, `defineEndpoint`, `queries.ts`, `mutations.ts`, l'ancien `server-pg`, RxJS                                                                                                |
+| Ce qu'on garde de `main`  | Le monorepo pnpm (pour les exemples), changesets, le workflow de release. Turbo est supprimé                                                                                                                           |
+| Publication               | **Un seul paquet `@reactivly/core`**, découpé en sous-chemins (`@reactivly/core`, `@reactivly/core/pg`, `@reactivly/core/fs`, `@reactivly/core/react`, `@reactivly/core/vue`). Voir la section 6                       |
 
 ## 2. Ce que fournit Reactivly
 
-| Export | Pourquoi il est nécessaire |
-|---|---|
-| `live(fn, { signal })` | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort` |
-| `LiveState<T>` (type) | Format partagé entre le serveur et les hooks client |
-| `createSessions(create, { ttl })` | Registre de sessions par identifiant (cookie, jeton) : nécessaire en SSE (une requête par appel) et pour retrouver la session après une reconnexion WebSocket. `hold(id, signal)` garde la session tant que la requête dure, puis `ttl` ms |
-| `createPgListener(config)` (`@reactivly/core/pg`) | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe |
-| `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration |
-| `watchFile(path)` (`@reactivly/core/fs`) | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques |
-| Hooks React / Vue (plus tard) | Exposent `{ data, status, refreshing, error }` à partir d'un abonnement tRPC/oRPC |
+| Export                                                                | Pourquoi il est nécessaire                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `live(fn, { signal })`                                                | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort`                                              |
+| `LiveState<T>` (type)                                                 | Format partagé entre le serveur et les hooks client                                                                                                                                                                                        |
+| `createSessions(create, { ttl })`                                     | Registre de sessions par identifiant (cookie, jeton) : nécessaire en SSE (une requête par appel) et pour retrouver la session après une reconnexion WebSocket. `hold(id, signal)` garde la session tant que la requête dure, puis `ttl` ms |
+| `createPgListener(config)` (`@reactivly/core/pg`)                     | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe                                  |
+| `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration                                                                                                                                                                       |
+| `watchFile(path)` (`@reactivly/core/fs`)                              | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques                                                                                                                         |
+| Hooks React / Vue (plus tard)                                         | Exposent `{ data, status, refreshing, error }` à partir d'un abonnement tRPC/oRPC                                                                                                                                                          |
 
 Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
 
@@ -75,17 +75,17 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 
 ### Motifs documentés (sans helper)
 
-| Besoin | Motif |
-|---|---|
-| État global | `createSignal` / `createStore` au niveau du module |
-| Dérivé global partagé | `createMemo(fn, { lazy: true })` : calculé au premier observateur, libéré au dernier |
-| État de session | `createRoot((dispose) => ({ …, dispose }))` ; appeler `dispose()` à la fermeture de la connexion |
-| Dérivé async | `createMemo(async () => …)` ; lire les signaux avant le premier `await` |
-| Liste avec patches | `createProjection(fn, [], { key: "id" })` |
-| Annulation | `AbortController` + `onCleanup(() => ctrl.abort())` |
-| Debounce | `await sleep(ms, undefined, { signal })` en tête du calcul async |
-| Invalidation manuelle | `refresh(posts)` dans une mutation |
-| Lecture ponctuelle async | `await resolve(() => posts())` dans une mutation |
+| Besoin                   | Motif                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| État global              | `createSignal` / `createStore` au niveau du module                                               |
+| Dérivé global partagé    | `createMemo(fn, { lazy: true })` : calculé au premier observateur, libéré au dernier             |
+| État de session          | `createRoot((dispose) => ({ …, dispose }))` ; appeler `dispose()` à la fermeture de la connexion |
+| Dérivé async             | `createMemo(async () => …)` ; lire les signaux avant le premier `await`                          |
+| Liste avec patches       | `createProjection(fn, [], { key: "id" })`                                                        |
+| Annulation               | `AbortController` + `onCleanup(() => ctrl.abort())`                                              |
+| Debounce                 | `await sleep(ms, undefined, { signal })` en tête du calcul async                                 |
+| Invalidation manuelle    | `refresh(posts)` dans une mutation                                                               |
+| Lecture ponctuelle async | `await resolve(() => posts())` dans une mutation                                                 |
 
 ### Mise en place de la session dans le transport
 
@@ -96,21 +96,21 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 
 ## 4. Primitives Solid 2 utilisées
 
-| Primitive | Utilisée par | Rôle |
-|---|---|---|
-| `createSignal`, `createStore` | utilisateur | État global ou de session |
-| `createMemo` (`lazy`) | utilisateur | Dérivés scalaires, sync ou async ; partage entre clients |
-| `createProjection` + `reconcile` | utilisateur | Listes avec `key` : identité conservée → patches |
-| `from` (+ `unobserved`) | adaptateurs | Sources externes démarrées et arrêtées à la demande |
-| `onCleanup` | utilisateur, `live` | Annulation, nettoyage |
-| `refresh`, `resolve` | utilisateur | Invalidation, lecture ponctuelle |
-| `createRoot` | utilisateur, `live` | Sessions, cycle de vie d'un abonnement |
-| `createEffect` | `live` | Publication vers l'`AsyncGenerator` |
-| `createLoadingBoundary` | `live` | État `loading` (créée une seule fois, à l'intérieur de la frontière d'erreur) |
-| `createErrorBoundary` | `live` | État `error` ; la reprise est automatique au prochain changement de dépendance |
-| `isPending` | `live` | `refreshing` |
-| `deep` + `snapshot` | `live` | Suivi complet et sérialisation des stores et projections |
-| `flush` | tests | Appliquer les écritures immédiatement |
+| Primitive                        | Utilisée par        | Rôle                                                                           |
+| -------------------------------- | ------------------- | ------------------------------------------------------------------------------ |
+| `createSignal`, `createStore`    | utilisateur         | État global ou de session                                                      |
+| `createMemo` (`lazy`)            | utilisateur         | Dérivés scalaires, sync ou async ; partage entre clients                       |
+| `createProjection` + `reconcile` | utilisateur         | Listes avec `key` : identité conservée → patches                               |
+| `from` (+ `unobserved`)          | adaptateurs         | Sources externes démarrées et arrêtées à la demande                            |
+| `onCleanup`                      | utilisateur, `live` | Annulation, nettoyage                                                          |
+| `refresh`, `resolve`             | utilisateur         | Invalidation, lecture ponctuelle                                               |
+| `createRoot`                     | utilisateur, `live` | Sessions, cycle de vie d'un abonnement                                         |
+| `createEffect`                   | `live`              | Publication vers l'`AsyncGenerator`                                            |
+| `createLoadingBoundary`          | `live`              | État `loading` (créée une seule fois, à l'intérieur de la frontière d'erreur)  |
+| `createErrorBoundary`            | `live`              | État `error` ; la reprise est automatique au prochain changement de dépendance |
+| `isPending`                      | `live`              | `refreshing`                                                                   |
+| `deep` + `snapshot`              | `live`              | Suivi complet et sérialisation des stores et projections                       |
+| `flush`                          | tests               | Appliquer les écritures immédiatement                                          |
 
 Non utilisés côté serveur : `action`, `createOptimistic` (réservés à un futur client Solid), `createContext` (portée implicite écartée).
 
@@ -120,9 +120,11 @@ Non utilisés côté serveur : `action`, `createOptimistic` (réservés à un fu
 type LiveState<T> =
   | { status: "loading" }
   | { status: "ready"; value: T; refreshing: boolean }
-  | { status: "error"; error: LiveError; value?: T };   // value = dernière valeur valide
+  | { status: "error"; error: LiveError; value?: T }; // value = dernière valeur valide
 
-interface LiveError { message: string }                 // par défaut ; option formatError pour changer
+interface LiveError {
+  message: string;
+} // par défaut ; option formatError pour changer
 ```
 
 Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés.
@@ -138,14 +140,14 @@ examples/trpc/        ← utilisent @reactivly/core via workspace:*
 examples/orpc/
 ```
 
-| Sous-chemin | Contenu | Peers nécessaires |
-|---|---|---|
-| `@reactivly/core` | `live`, `LiveState`, `createSessions` | `@solidjs/signals` |
-| `@reactivly/core/pg` | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
-| `@reactivly/core/fs` | `watchFile` | — |
-| `@reactivly/core/sqlite` | `createSqliteListener`, `changesTriggerSql` | — (une fonction de requête, aucun pilote importé) |
-| `@reactivly/core/react` (plus tard) | Hook `LiveState` | `react` |
-| `@reactivly/core/vue` (plus tard) | Composable `LiveState` | `vue` |
+| Sous-chemin                         | Contenu                                              | Peers nécessaires                                                    |
+| ----------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------- |
+| `@reactivly/core`                   | `live`, `LiveState`, `createSessions`                | `@solidjs/signals`                                                   |
+| `@reactivly/core/pg`                | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
+| `@reactivly/core/fs`                | `watchFile`                                          | —                                                                    |
+| `@reactivly/core/sqlite`            | `createSqliteListener`, `changesTriggerSql`          | — (une fonction de requête, aucun pilote importé)                    |
+| `@reactivly/core/react` (plus tard) | Hook `LiveState`                                     | `react`                                                              |
+| `@reactivly/core/vue` (plus tard)   | Composable `LiveState`                               | `vue`                                                                |
 
 Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées optionnelles dans `peerDependenciesMeta`.
 
@@ -160,14 +162,14 @@ Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ce
 
 ### Contrôles automatiques (en place, CI `ci.yml` et `release.yml`)
 
-| Règle | Contrôle |
-|---|---|
-| 1, 2, 4 | ESLint `@typescript-eslint/no-restricted-imports` par dossier (`eslint.config.js`) |
-| 2 (`react` / `vue`) | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent |
-| 1, 2, 4 sur le build | `scripts/check-package.mjs` suit le graphe d'imports de chaque entrée de `dist` et refuse les spécifiers interdits ; une entrée sans règle fait échouer le contrôle |
-| 3 | Même script : `"sideEffects": false` obligatoire |
-| Peers optionnelles | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `@reactivly/core` et `@reactivly/core/fs`, et `@reactivly/core/pg` doit réclamer `pg` |
-| `exports`, types | `publint --strict` et `attw --profile esm-only` sur le paquet packé |
+| Règle                | Contrôle                                                                                                                                                                                 |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1, 2, 4              | ESLint `@typescript-eslint/no-restricted-imports` par dossier (`eslint.config.js`)                                                                                                       |
+| 2 (`react` / `vue`)  | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent                                                                                                     |
+| 1, 2, 4 sur le build | `scripts/check-package.mjs` suit le graphe d'imports de chaque entrée de `dist` et refuse les spécifiers interdits ; une entrée sans règle fait échouer le contrôle                      |
+| 3                    | Même script : `"sideEffects": false` obligatoire                                                                                                                                         |
+| Peers optionnelles   | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `@reactivly/core` et `@reactivly/core/fs`, et `@reactivly/core/pg` doit réclamer `pg` |
+| `exports`, types     | `publint --strict` et `attw --profile esm-only` sur le paquet packé                                                                                                                      |
 
 Commande locale : `pnpm check:package`.
 
