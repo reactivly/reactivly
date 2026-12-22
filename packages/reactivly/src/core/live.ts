@@ -62,7 +62,8 @@ function read<T>(fn: () => T): T {
 function copySent<T>(value: T, same: readonly unknown[] = []): { value: T } | undefined {
   try {
     if (!same.length || !Array.isArray(value)) return { value: copy(value) };
-    return { value: value.map((row: unknown, i) => same[i] ?? copy(row)) as T };
+    const copies = new Map<object, unknown>();
+    return { value: value.map((row: unknown, i) => same[i] ?? copy(row, copies)) as T };
   } catch {
     return undefined;
   }

@@ -144,6 +144,30 @@ describe("copy", () => {
     expect(JSON.stringify(copied)).toBe(JSON.stringify(value));
   });
 
+  it("copies a shared object once, and follows cycles", () => {
+    const at = new Date(0);
+    const leaf = { n: 1, at };
+    const shared = copy({ left: leaf, right: leaf, list: [leaf], at });
+    expect(shared).toEqual({ left: leaf, right: leaf, list: [leaf], at });
+    expect(shared.left).not.toBe(leaf);
+    expect(shared.right).toBe(shared.left);
+    expect(shared.list[0]).toBe(shared.left);
+    expect(shared.at).not.toBe(at);
+    expect(shared.at).toBe(shared.left.at);
+
+    // 41 objects, but 2^41 paths: copying each path would never end.
+    let deep: object = { leaf: 1 };
+    for (let i = 0; i < 40; i++) deep = { left: deep, right: deep };
+    const { left, right } = copy(deep) as { left: object; right: object };
+    expect(right).toBe(left);
+
+    const parent: { children: object[] } = { children: [] };
+    parent.children.push({ parent });
+    const cycle = copy(parent) as { children: { parent: object }[] };
+    expect(cycle).not.toBe(parent);
+    expect(cycle.children[0]!.parent).toBe(cycle);
+  });
+
   it("throws on what has no copy", () => {
     expect(() => copy({ fn: () => 1 })).toThrow();
     expect(() => copy([Symbol("s")])).toThrow();

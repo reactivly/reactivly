@@ -35,17 +35,32 @@ export function equal(a: unknown, b: unknown): boolean {
 }
 
 /**
- * A deep copy of plain data, several times faster than `structuredClone`, which copies the
- * rest (class instances, maps...) and throws on what has no copy (functions, symbols).
+ * A deep copy of plain data, about twice as fast as `structuredClone`, which copies the
+ * rest (class instances, maps...) and throws on what has no copy (functions, symbols). An object
+ * found several times is copied once, as `structuredClone` does: `copies` has the copy of each
+ * object already met, registered before its content for cycles. Pass the same map to copy
+ * several rows of a list.
  */
-export function copy<T>(value: T): T;
-export function copy(value: unknown): unknown {
+export function copy<T>(value: T, copies?: Map<object, unknown>): T;
+export function copy(value: unknown, copies = new Map<object, unknown>()): unknown {
   if (typeof value === "function" || typeof value === "symbol") return structuredClone(value);
   if (typeof value !== "object" || value === null) return value;
-  if (Array.isArray(value)) return value.map((item) => copy(item));
-  if (!isPlain(value)) return structuredClone(value);
+  const known = copies.get(value);
+  if (known) return known;
+  if (Array.isArray(value)) {
+    const list: unknown[] = new Array(value.length);
+    copies.set(value, list);
+    value.forEach((item, i) => (list[i] = copy(item, copies)));
+    return list;
+  }
+  if (!isPlain(value)) {
+    const clone = structuredClone(value);
+    copies.set(value, clone);
+    return clone;
+  }
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(value)) assign(out, k, copy((value as Record<string, unknown>)[k]));
+  copies.set(value, out);
+  for (const k of Object.keys(value)) assign(out, k, copy((value as Record<string, unknown>)[k], copies));
   return out;
 }
 
