@@ -113,6 +113,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             return () => {
               if (sinks.get(name) !== sink) return;
               sinks.delete(name);
+              pending.delete(name); // for these readers: the next ones read fresh data
               Promise.resolve()
                 .then(() => hooks.stop(name))
                 .catch(() => {});
