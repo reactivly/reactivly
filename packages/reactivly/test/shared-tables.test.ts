@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pgTable, serial } from "drizzle-orm/pg-core";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
-import { live, type LiveState } from "../src/index.js";
+import { createLiveQuery, live, type LiveState } from "../src/index.js";
 import { createChannels, quoteIdent, quoteLiteral, tableAccessor, tableName } from "../src/shared/tables.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -155,6 +155,139 @@ describe("createChannels", () => {
     expect(flushes).toBeLessThanOrEqual(Math.ceil(elapsed / 200) + 1); // at most one per window
     expect(flushes).toBeLessThan(notifications / 2);
     await reads.stop();
+  });
+
+  it("a channel first read inside a query outlives the runs of that query", async () => {
+    const { calls, channels } = setup();
+    let runs = 0;
+    const query = createLiveQuery(async () => {
+      channels.channel("items")();
+      return ++runs;
+    });
+    const reader = observe(() => query());
+    await settle();
+    for (let i = 0; i < 5; i++) {
+      channels.notify("items");
+      await settle();
+    }
+    expect(runs).toBe(6);
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 6 });
+    await reader.stop();
+    expect(calls.at(-1)).toBe("stop items");
+  });
+
+  it("re-runs the readers once the source observes the channel", async () => {
+    let observed!: () => void;
+    const channels = createChannels({
+      start: () => new Promise<void>((r) => (observed = r)),
+      stop: () => {},
+    });
+    let stored = 1;
+    const read = channels.channel("items");
+    const reader = observe(() => (read(), stored));
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 1 });
+    stored = 2; // written before the source observes the channel: not notified
+    observed();
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 2 });
+    await reader.stop();
+  });
+
+  for (const batch of [0, 10])
+    for (const [name, startMs, queryMs] of [["faster", 5, 80], ["slower", 80, 5]] as const)
+      it(`a source ${name} to start than the query re-runs it once (batch ${batch})`, async () => {
+        const calls: string[] = [];
+        const channels = createChannels(
+          { start: () => (calls.push("start"), tick(startMs)), stop: () => void calls.push("stop") },
+          { batch }
+        );
+        let runs = 0;
+        const query = createLiveQuery(async () => {
+          channels.channel("items")();
+          const run = ++runs;
+          await tick(queryMs);
+          return run;
+        });
+        const reader = observe(() => query());
+        await settle(500);
+        expect(runs).toBe(2); // the first run, then one once observed
+        expect(calls).toEqual(["start"]);
+        expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 2 });
+
+        channels.notify("items");
+        await settle(200);
+        expect(runs).toBe(3);
+        expect(calls).toEqual(["start"]);
+        await reader.stop();
+        expect(calls).toEqual(["start", "stop"]);
+      });
+
+  it("changes during a run keep the channel observed, and make one more run", async () => {
+    const { calls, channels } = setup();
+    const runs: (() => void)[] = [];
+    const query = createLiveQuery(() => {
+      channels.channel("items")();
+      const run = runs.length + 1;
+      return new Promise<number>((resolve) => runs.push(() => resolve(run)));
+    });
+    const reader = observe(() => query());
+    await settle();
+    for (let i = 0; i < 3; i++) {
+      channels.notify("items");
+      await settle();
+    }
+    expect(calls).toEqual(["start items"]);
+    expect(channels.active()).toEqual(["items"]);
+    expect(runs).toHaveLength(1);
+    runs[0]!();
+    await settle();
+    expect(runs).toHaveLength(2);
+    runs[1]!();
+    await settle();
+    expect(runs).toHaveLength(2);
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 2 });
+
+    channels.notify("items"); // still observed once idle
+    await settle();
+    expect(runs).toHaveLength(3);
+    expect(calls).toEqual(["start items"]);
+    await reader.stop(); // the last reader leaves during a run
+    expect(calls).toEqual(["start items", "stop items"]);
+  });
+
+  it("a notification batched for readers that left does not reach the next ones", async () => {
+    let starts = 0;
+    const channels = createChannels(
+      {
+        start: () => (++starts === 1 ? Promise.resolve() : Promise.reject(new Error("LISTEN refused"))),
+        stop: () => {},
+      },
+      { batch: 500 }
+    );
+    const first = observe(channels.channel("items"));
+    await settle();
+    await first.stop(); // its start is notified at the end of the batch window
+    const second = observe(channels.channel("items"));
+    await settle(700);
+    expect(starts).toBe(2);
+    expect(second.states.at(-1)).toMatchObject({ status: "error", error: { message: "LISTEN refused" } });
+    await second.stop();
+  });
+
+  it("a source that failed while it started keeps its error", async () => {
+    let observed!: () => void;
+    const channels = createChannels({
+      start: () => new Promise<void>((r) => (observed = r)),
+      stop: () => {},
+    });
+    const reader = observe(channels.channel("items"));
+    await settle();
+    channels.fail(new Error("connection lost"));
+    observed();
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "error", error: { message: "connection lost" } });
+    await reader.stop();
   });
 
   it("tableAccessor() returns the table and tracks its channel", async () => {

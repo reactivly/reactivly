@@ -142,19 +142,19 @@ describe("createPgListener", () => {
       (async () => { for await (const s of live(list, { signal: ctrl.signal })) void s; })(),
       (async () => { for await (const s of live(other, { signal: ctrl.signal })) void s; })(),
     ]);
-    await settle();
-    expect([runs, otherRuns]).toEqual([1, 1]);
+    await settle(400);
+    expect([runs, otherRuns]).toEqual([2, 2]); // the first run, then one once LISTEN is active
 
     for (let i = 0; i < 5; i++) client.notify("items_changes");
     client.notify("other_changes");
     await tick(50);
-    expect([runs, otherRuns]).toEqual([1, 1]); // still inside the 300 ms window
+    expect([runs, otherRuns]).toEqual([2, 2]); // still inside the 300 ms window
     await settle(400);
-    expect([runs, otherRuns]).toEqual([2, 2]); // one re-run each
+    expect([runs, otherRuns]).toEqual([3, 3]); // one re-run each
 
     client.notify("items_changes");
     await settle(400);
-    expect(runs).toBe(3); // a later notification opens a new window
+    expect(runs).toBe(4); // a later notification opens a new window
 
     ctrl.abort();
     await done;
@@ -174,7 +174,7 @@ describe("createPgListener", () => {
     await settle();
     ctrl.abort();
     await done;
-    expect(states.at(-1)).toEqual({ status: "error", error: { message: "connection lost" }, value: 0 });
+    expect(states.at(-1)).toEqual({ status: "error", error: { message: "connection lost" }, value: 1 });
     await settle(100);
     expect(client.connects).toBe(1); // a client instance cannot reconnect
   });
@@ -190,26 +190,26 @@ describe("createPgListener", () => {
 
     first.fail(new Error("connection lost"));
     await settle();
-    expect(a.states).toContainEqual({ status: "error", error: { message: "connection lost" }, value: 0 });
+    expect(a.states).toContainEqual({ status: "error", error: { message: "connection lost" }, value: 1 });
     expect(first.ended).toBe(true);
 
     await settle(60);
     const second = pool.last();
     expect(second).not.toBe(first);
     expect(second.queries.sort()).toEqual(['LISTEN "a"', 'LISTEN "b"']);
-    expect(a.last()).toEqual({ status: "ready", value: 1, refreshing: false }); // changes may be missed: re-run
-    expect(b.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+    expect(a.last()).toEqual({ status: "ready", value: 2, refreshing: false }); // changes may be missed: re-run
+    expect(b.last()).toEqual({ status: "ready", value: 2, refreshing: false });
 
     first.notify("a"); // the old connection is ignored
     second.notify("b");
     await settle();
-    expect(a.last()).toMatchObject({ value: 1 });
-    expect(b.last()).toMatchObject({ value: 2 });
+    expect(a.last()).toMatchObject({ value: 2 });
+    expect(b.last()).toMatchObject({ value: 3 });
 
     second.end_(); // ended without an error (server restart)
     await settle(60);
     expect(pool.made).toHaveLength(3);
-    expect(a.last()).toEqual({ status: "ready", value: 2, refreshing: false });
+    expect(a.last()).toEqual({ status: "ready", value: 3, refreshing: false });
 
     await a.stop();
     await b.stop();
@@ -301,7 +301,7 @@ describe("createPgListener", () => {
     const second = pool.last();
     // Recovered only once "b" is LISTENed by the reconnection itself.
     expect(second.queries.filter((q) => q === 'LISTEN "b"').length).toBeGreaterThanOrEqual(1);
-    expect(a.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+    expect(a.last()).toEqual({ status: "ready", value: 2, refreshing: false });
     second.notify("b");
     await settle();
     expect(b!.last()).toMatchObject({ status: "ready" });
@@ -355,7 +355,7 @@ describe("createPgListener", () => {
     await settle();
     pool.last().notify("a");
     await settle();
-    expect(reader.last()).toEqual({ status: "ready", value: 1, refreshing: false });
+    expect(reader.last()).toEqual({ status: "ready", value: 2, refreshing: false });
     await reader.stop();
     await listener.close();
   });

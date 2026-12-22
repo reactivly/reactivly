@@ -1,6 +1,6 @@
 // Internal: shared by the database sub-paths (pg, sqlite, mysql). Not an export entry.
 // Only depends on Solid: no Node built-ins, no driver.
-import { createMemo, from, type Accessor } from "@solidjs/signals";
+import { createMemo, from, runWithOwner, type Accessor } from "@solidjs/signals";
 
 /** A table name, or a Drizzle table. */
 export type TableRef = string | object;
@@ -21,6 +21,10 @@ export const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** What a change source does when a channel gains its first reader, and loses its last. */
 export interface ChannelHooks {
+  /**
+   * Returns a promise when observing takes time: the readers re-run once it resolves, since
+   * they read their data before, and a change made in between was not notified.
+   */
   start(name: string): void | Promise<unknown>;
   stop(name: string): void | Promise<unknown>;
 }
@@ -82,9 +86,9 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
     window ??= setTimeout(flushPending, batch);
   };
 
-  const channel = (name: string): Accessor<number> => {
-    let accessor = accessors.get(name);
-    if (!accessor) {
+  /** Owned by nobody: a channel outlives the query or the session that reads it first. */
+  const create = (name: string): Accessor<number> =>
+    runWithOwner(null, () => {
       // An error is a state, not the end of the stream (`from` stops after an error): the channel
       // recovers when the source does.
       const source = createMemo(
@@ -98,11 +102,18 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             };
             sinks.set(name, sink);
             Promise.resolve()
-              .then(() => hooks.start(name))
+              .then(async () => {
+                const starting = hooks.start(name);
+                if (!starting) return;
+                await starting;
+                // Not after a failure meanwhile: the readers keep the error until the source recovers.
+                if (sinks.get(name) === sink && !state.error) notify(name);
+              })
               .catch((err: unknown) => sink.fail(err));
             return () => {
               if (sinks.get(name) !== sink) return;
               sinks.delete(name);
+              pending.delete(name); // for these readers: the next ones read fresh data
               Promise.resolve()
                 .then(() => hooks.stop(name))
                 .catch(() => {});
@@ -110,7 +121,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
           }),
         { lazy: true }
       );
-      accessor = createMemo(
+      return createMemo(
         () => {
           const state = source();
           if (state.error) throw state.error.value;
@@ -118,8 +129,11 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
         },
         { lazy: true }
       );
-      accessors.set(name, accessor);
-    }
+    });
+
+  const channel = (name: string): Accessor<number> => {
+    let accessor = accessors.get(name);
+    if (!accessor) accessors.set(name, (accessor = create(name)));
     return accessor;
   };
 
