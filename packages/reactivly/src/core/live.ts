@@ -7,7 +7,7 @@ import {
   isPending,
   snapshot,
 } from "@solidjs/signals";
-import { diffList, equal } from "./patch.js";
+import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
 import { withWaiting } from "./waiting.js";
 
@@ -28,6 +28,12 @@ export interface LivePatchOptions<T> extends LiveOptions {
    * with `applyLiveUpdate` from `@reactivly/core/client`.
    */
   key: LiveKeyOf<T>;
+  /**
+   * Sends only the properties that changed in a row, instead of the whole row: worth it when
+   * rows change often and little (positions, counters). Clients must run
+   * `@reactivly/core/client` 0.5 or later: older ones ignore these changes.
+   */
+  partial?: boolean;
 }
 
 const defaultFormatError = (error: unknown): LiveError => ({
@@ -49,17 +55,22 @@ function read<T>(fn: () => T): T {
   return isObject(value) ? (snapshot(value) as T) : value;
 }
 
-/** A deep copy, or `undefined` if the value cannot be copied (the next value is then sent whole). */
-function copy<T>(value: T): { value: T } | undefined {
+/**
+ * A deep copy of what is sent, or `undefined` if it cannot be copied (the next value is then
+ * sent whole). `same` holds the rows already copied, by index: only the others are copied.
+ */
+function copySent<T>(value: T, same: readonly unknown[] = []): { value: T } | undefined {
   try {
-    return { value: structuredClone(value) };
+    if (!same.length || !Array.isArray(value)) return { value: copy(value) };
+    const copies = new Map<object, unknown>();
+    return { value: value.map((row: unknown, i) => same[i] ?? copy(row, copies)) as T };
   } catch {
     return undefined;
   }
 }
 
 const isEmptyPatch = (patch: LivePatch<unknown>) =>
-  !patch.removed && !patch.updated && !patch.added && !patch.order;
+  !patch.removed && !patch.updated && !patch.changed && !patch.added && !patch.order;
 
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
@@ -94,13 +105,13 @@ export function live<T>(
 export function live<T>(
   fn: () => T,
   // `key?: undefined`: options holding a `key` widened to `string` must not land here.
-  options?: LiveOptions & { key?: undefined }
+  options?: LiveOptions & { key?: undefined; partial?: undefined }
 ): AsyncGenerator<LiveState<T>, void, undefined>;
 export async function* live<T>(
   fn: () => T,
-  options: LiveOptions & { key?: string } = {}
+  options: LiveOptions & { key?: string; partial?: boolean } = {}
 ): AsyncGenerator<LiveUpdate<T>, void, undefined> {
-  const { signal, formatError = defaultFormatError, key } = options;
+  const { signal, formatError = defaultFormatError, key, partial } = options;
   if (signal?.aborted) return;
 
   let next: LiveState<T> | undefined;
@@ -166,7 +177,8 @@ export async function* live<T>(
 
   // With `key`: the value the consumer has, the base of the next patch. Computed here, for
   // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
-  // signal can be mutated in place later, and the base must stay what was sent.
+  // signal can be mutated in place later, and the base must stay what was sent. It is never
+  // handed out nor changed, so the copies of unchanged rows pass from one base to the next.
   let sent: { value: T } | undefined;
   // The `refreshing` of the ready value the consumer shows; `undefined` while it shows none.
   let shown: boolean | undefined;
@@ -174,10 +186,14 @@ export async function* live<T>(
   const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> | undefined => {
     const base = sent;
     const was = shown;
-    sent = state.status !== "loading" && "value" in state ? copy(state.value as T) : undefined;
     shown = state.status === "ready" ? state.refreshing : undefined;
-    if (state.status !== "ready" || !base) return state;
-    const patch = diffList<never>(base.value, state.value, key);
+    if (state.status !== "ready" || !base) {
+      sent = state.status !== "loading" && "value" in state ? copySent(state.value as T) : undefined;
+      return state;
+    }
+    const same: unknown[] = [];
+    const patch = diffList<never>(base.value, state.value, key, same, partial);
+    sent = copySent(state.value, same);
     const unchanged = patch ? isEmptyPatch(patch) : equal(base.value, state.value);
     // A new list with the same content (a filtered view whose excluded rows changed): only a
     // change of `refreshing`, or leaving an error, is worth a message.

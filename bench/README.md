@@ -192,7 +192,8 @@ of rows by content. Single runs: expect noise of a few ms.
 reading. A reordering sends the keys of the whole list (about 4 KB here for 1,000 numeric ids).
 **The server spends a few ms more** (3 to 5 ms per update of 1,000 rows): `live` keeps a deep copy of
 what it sent, so that rows mutated in place are still seen as changed, and compares every row by
-content. **Keyed projections are costly here** (20 to 200 ms per update of 1,000 rows, against
+content. The times above are from 0.4.0, which copied the whole list each time; only the rows that
+changed are copied since. **Keyed projections are costly here** (20 to 200 ms per update of 1,000 rows, against
 4 to 9 ms for fresh rows): Solid's reconciliation, deep
 tracking and snapshot, not the patch. For a list read from a database, `createLiveQuery` with
 `key` on `live` gives the same patches without a projection.

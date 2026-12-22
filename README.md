@@ -201,6 +201,20 @@ of 245 KB ([bench](bench/README.md#patches)).
 To turn on `key` for a procedure that clients already use, ship the clients that apply updates first:
 a client that reads whole states only shows the first list, then breaks on the first patch.
 
+#### Rows that change often and little
+
+With `partial: true`, a row sends only the properties that changed, not the whole row: for
+positions, counters, statuses.
+
+```ts
+yield* live(() => players(), { signal, key: "id", partial: true });
+// { status: "patch", patch: { key: "id", changed: [["42", { x: 12 }]] }, refreshing: false }
+```
+
+When all 100 players of a list move (2 properties of 8), an update takes 4 KB, against 11 KB for the
+whole list, which `key` alone sends then. The client code is the same, but clients must run
+`@reactivly/core` 0.5 or later: 0.4 ignores these changes, without an error. Ship them first.
+
 #### A view per subscriber
 
 Each connection can watch its own view of a shared list: filter it in the connection's root, and
@@ -236,6 +250,7 @@ Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 - `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
 - `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
+- `options.partial`: with `key`, sends only the properties that changed in a row (`changed`, below). Off by default. Clients need `@reactivly/core` 0.5 or later.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
 states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
@@ -251,15 +266,17 @@ interface LivePatch<Row> {
   key: string;                          // the property holding each row's key
   removed?: (string | number)[];        // keys of the rows that are gone
   updated?: Row[];                      // rows whose content changed (found by key)
+  changed?: [key: string | number, set: Partial<Row>, unset?: string[]][];   // only with `partial`
   added?: [index: number, row: Row][];  // new rows, with their index in the new list, ascending
   order?: (string | number)[];          // only when kept rows moved: the keys of the whole list
 }
 ```
 
 - A patch applies to the last value the client received (from a `ready` state, or the value kept by an `error`). It is computed against what was actually sent to this subscriber, so states skipped for a slow consumer do not matter.
-- Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list). Loading and error states are sent as they are.
+- Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list; with `partial`, as many properties as the list). Loading and error states are sent as they are.
 - Rows are compared by content (plain objects, arrays, dates), against a copy of what was sent: a row mutated in place is still seen as changed. It works the same for a keyed `createProjection` and for rows read again from a database (a live query). Cost: a few ms per update of 1,000 rows (copy and comparison).
 - A list with the same content as what the client has is not sent again (a new array from a filter, a query re-run with the same rows). An empty patch is sent only when `refreshing` changes, or to leave an error state.
+- `changed` (with `partial`): the properties to set in the row, then the names of those to delete. A nested object or array that changed is sent whole. A property set to `undefined` counts as deleted, as in JSON. A row of which nearly every property changed goes in `updated`.
 - Plain JSON: works over tRPC and oRPC, WebSocket and SSE.
 
 ### `applyLiveUpdate(prev, update)`, `applyPatch(list, patch)`, `liveStates(updates)` — `@reactivly/core/client`
@@ -314,9 +331,12 @@ One dedicated connection, shared by every channel. A channel is `LISTEN`ed only 
 ```ts
 const listener = createPgListener({ connectionString });  // or { client: () => new pg.Client(…) } (not a pooled one)
 const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
-const raw$ = listener.channel("jobs");  // Accessor<number>: counts notifications on any channel
+const raw$ = listener.channel("jobs");  // Accessor<number>: goes up at each notification on any channel
 await listener.close();
 ```
+
+The number of `channel()` also goes up once the channel is observed, at first and after a reconnection, for what was sent
+before. A change means "read your data again", not that a notification arrived.
 
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.
@@ -417,6 +437,7 @@ Everything else is plain Solid:
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
 | Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
+| Rows change often and little (positions, counters) | `live(fn, { signal, key: "id", partial: true })` |
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
