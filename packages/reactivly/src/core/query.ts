@@ -29,6 +29,8 @@ type State<T> =
   | { status: "ready"; value: T }
   | { status: "error"; error: unknown; value?: { current: T } };
 
+const keepDependencies = new Error("A live query changed while it was running");
+
 interface Member<T> {
   read: () => T;
 }
@@ -90,11 +92,21 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         const publish = (next: State<T>) => {
           if (!disposed) setState(next);
         };
-        // Fires once at the first change of what the last run read, then must be re-armed.
-        const track = createReaction(() => {
-          if (running) dirty = true;
-          else run();
-        });
+        // Fires once at the first change of what the last run read (changes during that run do not
+        // fire it: see `run`). One reaction per run, and the previous one is released after: a
+        // source that both runs read stays observed.
+        const owner = getOwner();
+        let release: (() => void) | undefined;
+        const track = (reads: () => void) => {
+          const previous = release;
+          runWithOwner(owner, () =>
+            createRoot((dispose) => {
+              release = dispose;
+              createReaction({ effect: () => run(), error: () => {} })(reads);
+            }),
+          );
+          previous?.();
+        };
         function run() {
           running = true;
           let result: Promise<T> | T | undefined;
@@ -104,7 +116,14 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             // Solid re-runs this once when a read changes, before the reaction: only the arming
             // call runs the query.
             track(() => {
-              if (!arming) return;
+              if (!arming) {
+                if (!running) return;
+                // A pass that throws keeps its dependencies, one that returns releases them: what
+                // the query reads stays observed until the next run, which would otherwise
+                // stop and start the source again (and re-run for that, in a loop).
+                dirty = true;
+                throw keepDependencies;
+              }
               try {
                 result = fn(...args);
               } catch (error) {

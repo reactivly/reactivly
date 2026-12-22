@@ -7,6 +7,7 @@ import {
   createLoadingBoundary,
   createMemo,
   createProjection,
+  createReaction,
   createRoot,
   createSignal,
   deep,
@@ -34,6 +35,36 @@ describe("Solid 2 contract", () => {
     flush();
     expect(double()).toBe(4);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("a reaction whose re-run throws keeps its dependencies, and does not fire", async () => {
+    const [count, setCount] = createSignal(0);
+    let observed = 0;
+    let released = 0;
+    const source = createMemo(() => (onCleanup(() => released++), observed++, 1), { lazy: true });
+    let fired = 0;
+    let passes = 0;
+    let keep = true;
+    const dispose = createRoot((d) => {
+      const track = createReaction({ effect: () => void fired++, error: () => {} });
+      track(() => {
+        if (passes++ && keep) throw new Error("keep");
+        if (passes === 1) return void [count(), source()];
+      });
+      return d;
+    });
+    await settle();
+    setCount(1);
+    await settle();
+    setCount(2); // still a dependency after a first re-run that threw
+    await settle();
+    expect(passes).toBe(3);
+    expect([fired, observed, released]).toEqual([0, 1, 0]);
+    keep = false; // a re-run that reads nothing releases them, and fires
+    setCount(3);
+    await settle();
+    expect([fired, released]).toEqual([1, 1]);
+    dispose();
   });
 
   it("lazy memo: computed on first observer, stops after the last one leaves", async () => {
