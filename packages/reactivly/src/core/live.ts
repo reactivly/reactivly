@@ -7,18 +7,9 @@ import {
   isPending,
   snapshot,
 } from "@solidjs/signals";
+import { diffList, equal } from "./patch.js";
+import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
 import { withWaiting } from "./waiting.js";
-
-/** Serializable error sent to the client. */
-export interface LiveError {
-  message: string;
-}
-
-/** What a live subscription emits. */
-export type LiveState<T> =
-  | { status: "loading" }
-  | { status: "ready"; value: T; refreshing: boolean }
-  | { status: "error"; error: LiveError; value?: T };
 
 export interface LiveOptions {
   /** Stops the subscription when aborted (pass the transport's `signal`). */
@@ -28,6 +19,15 @@ export interface LiveOptions {
    * Defaults to `{ message }`, without stack or other properties.
    */
   formatError?: (error: unknown) => LiveError;
+}
+
+export interface LivePatchOptions<T> extends LiveOptions {
+  /**
+   * Sends patches instead of the whole list: the property that keys each row (a string or a
+   * number, unique in the list), usually the `key` of the projection. The client applies them
+   * with `applyLiveUpdate` from `@reactivly/core/client`.
+   */
+  key: LiveKeyOf<T>;
 }
 
 const defaultFormatError = (error: unknown): LiveError => ({
@@ -48,6 +48,18 @@ function read<T>(fn: () => T): T {
   const value = track(fn);
   return isObject(value) ? (snapshot(value) as T) : value;
 }
+
+/** A deep copy, or `undefined` if the value cannot be copied (the next value is then sent whole). */
+function copy<T>(value: T): { value: T } | undefined {
+  try {
+    return { value: structuredClone(value) };
+  } catch {
+    return undefined;
+  }
+}
+
+const isEmptyPatch = (patch: LivePatch<unknown>) =>
+  !patch.removed && !patch.updated && !patch.added && !patch.order;
 
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
@@ -71,12 +83,24 @@ function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
  * Only the latest state is kept while the consumer is busy: intermediate
  * states are dropped, never queued. Everything created for the subscription
  * is disposed when the consumer stops (`return()`) or `signal` aborts.
+ *
+ * With `key`, a list is sent whole first, then as patches of the list the
+ * consumer already has (see {@link LiveUpdate}).
  */
+export function live<T>(
+  fn: () => T,
+  options: LivePatchOptions<T>
+): AsyncGenerator<LiveUpdate<T>, void, undefined>;
+export function live<T>(
+  fn: () => T,
+  // `key?: undefined`: options holding a `key` widened to `string` must not land here.
+  options?: LiveOptions & { key?: undefined }
+): AsyncGenerator<LiveState<T>, void, undefined>;
 export async function* live<T>(
   fn: () => T,
-  options: LiveOptions = {}
-): AsyncGenerator<LiveState<T>, void, undefined> {
-  const { signal, formatError = defaultFormatError } = options;
+  options: LiveOptions & { key?: string } = {}
+): AsyncGenerator<LiveUpdate<T>, void, undefined> {
+  const { signal, formatError = defaultFormatError, key } = options;
   if (signal?.aborted) return;
 
   let next: LiveState<T> | undefined;
@@ -140,6 +164,27 @@ export async function* live<T>(
     return dispose;
   });
 
+  // With `key`: the value the consumer has, the base of the next patch. Computed here, for
+  // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
+  // signal can be mutated in place later, and the base must stay what was sent.
+  let sent: { value: T } | undefined;
+  // The `refreshing` of the ready value the consumer shows; `undefined` while it shows none.
+  let shown: boolean | undefined;
+  /** What to send for `state`; `undefined` when the consumer already shows exactly that. */
+  const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> | undefined => {
+    const base = sent;
+    const was = shown;
+    sent = state.status !== "loading" && "value" in state ? copy(state.value as T) : undefined;
+    shown = state.status === "ready" ? state.refreshing : undefined;
+    if (state.status !== "ready" || !base) return state;
+    const patch = diffList<never>(base.value, state.value, key);
+    const unchanged = patch ? isEmptyPatch(patch) : equal(base.value, state.value);
+    // A new list with the same content (a filtered view whose excluded rows changed): only a
+    // change of `refreshing`, or leaving an error, is worth a message.
+    if (unchanged && was === state.refreshing) return undefined;
+    return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;
+  };
+
   try {
     while (!done) {
       if (!next) await new Promise<void>((resolve) => (wake = resolve));
@@ -147,9 +192,13 @@ export async function* live<T>(
       if (done) break;
       const state = next;
       next = undefined;
-      if (!state || sameState(last, state)) continue;
+      // With `key`, a ready list goes to `toUpdate` even with the same reference: its rows may
+      // have been mutated in place.
+      const byContent = key !== undefined && state?.status === "ready" && Array.isArray(state.value);
+      if (!state || (!byContent && sameState(last, state))) continue;
       last = state;
-      yield state;
+      const update = key === undefined ? state : toUpdate(state, key);
+      if (update) yield update;
     }
   } finally {
     signal?.removeEventListener("abort", stop);

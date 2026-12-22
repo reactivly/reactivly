@@ -157,3 +157,42 @@ load (except the async per-client collapse above).
 **Connecting** 10,000 clients at once queues 10,000 first queries (20 s here) with async memos;
 1 to 3 s with `sync`, which runs them one at a time per client, and the shared scenario needs a
 single query.
+
+## Patches
+
+`src/patches.ts` (no database, a few seconds per line): what `live(fn, { key: "id" })` sends against whole
+values, for a list of 1,000 posts (245 KB of JSON: title, author, status, tags, dates), 20 updates per
+change. `projection`: a keyed `createProjection` (unchanged rows keep their reference); `fresh rows`:
+new objects each time, as a query returns them.
+
+```bash
+pnpm --filter @reactivly/bench patches [rows] [updates]
+```
+
+| change                | read       | whole value | patch  | saved | server time per update (whole / patch) |
+| --------------------- | ---------- | ----------- | ------ | ----- | -------------------------------------- |
+| update 1 row          | projection | 244.6 KB    | 317 B  | 99.9% | 21 / 28 ms                             |
+| update 1 row          | fresh rows | 244.6 KB    | 317 B  | 99.9% | 3.8 / 8.7 ms                           |
+| insert 1 row          | projection | 244.6 KB    | 340 B  | 99.9% | 170 / 173 ms                           |
+| insert 1 row          | fresh rows | 244.6 KB    | 340 B  | 99.9% | 3.9 / 7.2 ms                           |
+| delete 1 row          | projection | 244.7 KB    | 341 B  | 99.9% | 170 / 198 ms                           |
+| delete 1 row          | fresh rows | 244.7 KB    | 341 B  | 99.9% | 4.6 / 8.7 ms                           |
+| update 10 rows        | projection | 244.6 KB    | 2.5 KB | 99.0% | 22 / 30 ms                             |
+| update 10 rows        | fresh rows | 244.6 KB    | 2.5 KB | 99.0% | 4.1 / 6.7 ms                           |
+| move 1 row to the top | projection | 244.6 KB    | 4.1 KB | 98.3% | 19 / 21 ms                             |
+| move 1 row to the top | fresh rows | 244.6 KB    | 4.1 KB | 98.3% | 4.3 / 7.8 ms                           |
+| reverse the order     | projection | 244.6 KB    | 3.9 KB | 98.4% | 162 / 150 ms                           |
+| reverse the order     | fresh rows | 244.6 KB    | 3.9 KB | 98.4% | 4.6 / 7.0 ms                           |
+
+Same machine, December 2026. Server time includes reading the value (projection: `deep` and
+`snapshot`), `JSON.stringify` and, with patches, the copy of what was sent and the comparison
+of rows by content. Single runs: expect noise of a few ms.
+
+**Patches cut what goes on the wire by 98 to 99.9%** as long as few rows change, whatever the
+reading. A reordering sends the keys of the whole list (about 4 KB here for 1,000 numeric ids).
+**The server spends a few ms more** (3 to 5 ms per update of 1,000 rows): `live` keeps a deep copy of
+what it sent, so that rows mutated in place are still seen as changed, and compares every row by
+content. **Keyed projections are costly here** (20 to 200 ms per update of 1,000 rows, against
+4 to 9 ms for fresh rows): Solid's reconciliation, deep
+tracking and snapshot, not the patch. For a list read from a database, `createLiveQuery` with
+`key` on `live` gives the same patches without a projection.

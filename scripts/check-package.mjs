@@ -30,7 +30,7 @@ const step = (name, fn) => {
 // Forbidden bare specifiers per entry (relative imports are followed).
 const NODE = /^node:|^(fs|path|os|events|stream|net|tls|http|https|child_process)(\/|$)/;
 const rules = {
-  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|eslint|react|vue|shared)\//] },
+  ".": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|eslint|client|react|vue|shared)\//] },
   // pg, sqlite and mysql may use the adapters' shared code (dist/shared), which only depends on Solid.
   "./pg": { forbid: [/^react/, /^vue/, /^drizzle-orm/], files: [/\/(fs|sqlite|mysql|react|vue|core)\//] },
   // sqlite takes a query function: no driver, no peer.
@@ -40,8 +40,10 @@ const rules = {
   "./fs": { forbid: [/^pg$/, /^drizzle-orm/, /^react/, /^vue/], files: [/\/(pg|sqlite|mysql|react|vue)\//, /\/shared\/tables/] },
   "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
   // The ESLint plugin imports nothing.
-  "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|react|vue|shared)\//] },
-  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/], files: [/\/(pg|fs|sqlite|mysql|react|core|shared)\//] },
+  "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|client|react|vue|shared)\//] },
+  // Client sub-paths: no Node, no Solid, nothing from the core at run time (react and vue may use client).
+  "./client": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|eslint|react|vue|shared)\//] },
+  "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^@solidjs\/signals/], files: [/\/(pg|fs|sqlite|mysql|eslint|react|core|shared)\//] },
 };
 
 const importRe = /(?:import|export)\s*(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
@@ -105,11 +107,15 @@ try {
        import { createSqliteListener } from "${pkg.name}/sqlite";
        import { createMysqlListener } from "${pkg.name}/mysql";
        import reactivly from "${pkg.name}/eslint";
+       import { applyLiveUpdate, liveStates } from "${pkg.name}/client";
        if (typeof reactivly.configs.recommended !== "object") throw new Error("bad eslint plugin");
-       if ([live, watchFile, createSqliteListener, createMysqlListener].some((f) => typeof f !== "function")) throw new Error("bad exports");
+       if ([live, watchFile, createSqliteListener, createMysqlListener, applyLiveUpdate, liveStates].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
        if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");
+       let reactFailed = false;
+       try { await import("@reactivly/core/react"); } catch (e) { reactFailed = /'react'/.test(String(e)); }
+       if (!reactFailed) throw new Error("${pkg.name}/react should require the react peer");
        console.log("ok");`
     );
     const out = run("node", ["check.mjs"], app);

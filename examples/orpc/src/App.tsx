@@ -1,7 +1,8 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { applyLiveUpdate, type LiveState } from "@reactivly/core/client";
+import { experimental_streamedQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
-import { orpc, transport } from "./orpc.ts";
+import { client, orpc, transport } from "./orpc.ts";
 
 // experimental_liveOptions: the query's data is always the latest value yielded by the server.
 const keepLive = <T,>(options: T) => ({ ...options, staleTime: Infinity, retry: false });
@@ -81,8 +82,20 @@ function User() {
   );
 }
 
+type Post = { id: number; name: string };
+
 function Posts() {
-  const posts = useQuery(keepLive(orpc.posts.experimental_liveOptions()));
+  // Sent as patches: a streamed query reduces every update, in order, with applyLiveUpdate.
+  const posts = useQuery(
+    keepLive({
+      queryKey: orpc.posts.experimental_liveKey(),
+      queryFn: experimental_streamedQuery({
+        streamFn: ({ signal }) => client.posts(undefined, { signal }),
+        reducer: applyLiveUpdate,
+        initialValue: { status: "loading" } as LiveState<Post[]>,
+      }),
+    })
+  );
   const count = useQuery(keepLive(orpc.itemCount.experimental_liveOptions()));
   const setMinLength = useMutation(orpc.setMinLength.mutationOptions());
   const addPost = useMutation(orpc.addPost.mutationOptions());

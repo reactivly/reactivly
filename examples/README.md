@@ -41,6 +41,10 @@ Each command builds `@reactivly/core`, then starts the database, the server and 
 The counter, the file and the posts table are shared by every client; the user and the min-length filter
 belong to the session. Edit `examples/shared/data.txt` to see it pushed.
 
+The posts are served with `live(…, { key: "id" })`: the list is sent whole once, then as patches. The tRPC page
+applies them with `useLiveState` (`@reactivly/core/react`) in `onData`; the oRPC page with TanStack Query's
+`experimental_streamedQuery` and `applyLiveUpdate` (`@reactivly/core/client`) as reducer.
+
 ## End-to-end checks
 
 With the database and the example's server running, over either transport (the last check reloads over the other one):

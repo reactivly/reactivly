@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useSubscription } from "@trpc/tanstack-react-query";
+import { useLiveState } from "@reactivly/core/react";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
 import { trpc, transport } from "./trpc.ts";
@@ -79,8 +80,12 @@ function User() {
   );
 }
 
+type Post = { id: number; name: string };
+
 function Posts() {
-  const posts = useSubscription(trpc.posts.subscriptionOptions());
+  // Sent as patches: useLiveState applies each one, in order, to the list it has.
+  const [posts, onPosts] = useLiveState<Post[]>();
+  useSubscription(trpc.posts.subscriptionOptions(undefined, { onData: onPosts }));
   const count = useSubscription(trpc.itemCount.subscriptionOptions());
   const setMinLength = useMutation(trpc.setMinLength.mutationOptions());
   const addPost = useMutation(trpc.addPost.mutationOptions());
@@ -111,7 +116,7 @@ function Posts() {
           onChange={(e) => setMinLength.mutate({ value: Number(e.target.value) })}
         />
       </label>
-      <Live state={posts.data}>
+      <Live state={posts}>
         {(list) => (
           <ul>
             {list.map((post) => (

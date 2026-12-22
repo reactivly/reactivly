@@ -1,5 +1,14 @@
 export { live } from "./core/live.js";
-export type { LiveError, LiveOptions, LiveState } from "./core/live.js";
+export type { LiveOptions, LivePatchOptions } from "./core/live.js";
+export type {
+  LiveError,
+  LiveKey,
+  LiveKeyOf,
+  LivePatch,
+  LiveRow,
+  LiveState,
+  LiveUpdate,
+} from "./core/protocol.js";
 export { createSessions } from "./core/sessions.js";
 export type { Disposable, Sessions, SessionsOptions } from "./core/sessions.js";
 export { createLiveQuery } from "./core/query.js";

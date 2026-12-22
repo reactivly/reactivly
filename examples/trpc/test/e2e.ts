@@ -5,7 +5,8 @@ import { createTRPCClient, createWSClient, httpBatchLink, httpSubscriptionLink, 
 import { EventSource } from "eventsource";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type { LiveState } from "@reactivly/core";
+import type { LiveState, LiveUpdate } from "@reactivly/core";
+import { applyLiveUpdate } from "@reactivly/core/client";
 import WS from "ws";
 import type { AppRouter } from "../server/router.ts";
 
@@ -54,12 +55,18 @@ async function connect(via: Transport, cookie?: string) {
   return { client: createTRPCClient<AppRouter>({ links }), cookie };
 }
 
-function watch<T>(sub: (o: { onData: (d: LiveState<T>) => void; onError: (e: unknown) => void }) => { unsubscribe(): void }) {
+/** Records what a subscription sends (`updates`) and the states rebuilt from it (patches applied). */
+function watch<T>(sub: (o: { onData: (d: LiveUpdate<T>) => void; onError: (e: unknown) => void }) => { unsubscribe(): void }) {
   const states: LiveState<T>[] = [];
-  const s = sub({ onData: (d) => states.push(d as LiveState<T>), onError: (e) => console.error("sub error", e) });
+  const updates: LiveUpdate<T>[] = [];
+  const onData = (d: LiveUpdate<T>) => {
+    updates.push(d);
+    states.push(applyLiveUpdate(states.at(-1), d));
+  };
+  const s = sub({ onData, onError: (e) => console.error("sub error", e) });
   const last = () => states.at(-1);
   const value = () => { const l = last(); return l && l.status !== "loading" ? (l as { value?: T }).value : undefined; };
-  return { states, last, value, unsubscribe: s.unsubscribe };
+  return { states, updates, last, value, unsubscribe: s.unsubscribe };
 }
 let failures = 0;
 const check = (name: string, ok: boolean, detail?: unknown) => {
@@ -94,12 +101,19 @@ check("session user does not leak to B", userB.value() === null, userB.last());
 const login = await b.client.login.mutate({ name: "x" }).then(() => "ok", (e: Error) => e.message);
 check("input validation rejects a 1-char name", login !== "ok", login);
 
+// Two rows of our own, so that the list has rows to keep (a patch carrying every row is sent whole).
+const seed = [`seed-${Date.now()}-1`, `seed-${Date.now()}-2`];
+for (const name of seed) await a.client.addPost.mutate({ name });
+await sleep(800);
 const n0 = countA.value()!;
 const marker = `post-${Date.now()}`;
 await a.client.addPost.mutate({ name: marker });
 await sleep(800);
 check("NOTIFY refreshes posts for A", !!postsA.value()?.some((p) => p.name === marker), postsA.last());
 check("NOTIFY refreshes posts for B", !!postsB.value()?.some((p) => p.name === marker), postsB.last());
+// Posts are sent with `key: "id"`: the whole list first, then patches.
+check("posts start with the whole list", postsA.updates.find((u) => u.status !== "loading")?.status === "ready", postsA.updates[0]);
+check("an insert is sent as a patch", postsA.updates.some((u) => u.status === "patch" && !!u.patch.added?.some(([, p]) => p.name === marker)), postsA.updates.at(-1));
 check("shared item count follows", countA.value() === n0 + 1, countA.last());
 // A write re-runs the shared query: the clients get the new value only, no refreshing state.
 check("a write sends no refreshing state", !postsA.states.some((s) => s.status === "ready" && s.refreshing));
@@ -115,7 +129,13 @@ const id = postsB.value()!.find((p) => p.name === marker)!.id;
 await b.client.deletePost.mutate({ id });
 await sleep(800);
 check("delete propagates", !postsB.value()!.some((p) => p.id === id), postsB.last());
+check("a delete is sent as a patch", postsB.updates.some((u) => u.status === "patch" && !!u.patch.removed?.includes(id)), postsB.updates.at(-1));
+const postsB2 = watch<{ id: number; name: string }[]>((o) => b.client.posts.subscribe(undefined, o));
+await sleep(500);
+check("the patched list equals the list a new subscriber gets", JSON.stringify(postsB.value()) === JSON.stringify(postsB2.value()), [postsB.value(), postsB2.value()]);
+postsB2.unsubscribe();
 check("count back", countA.value() === n0, countA.last());
+for (const p of postsB.value()!.filter((p) => seed.includes(p.name))) await a.client.deletePost.mutate({ id: p.id });
 
 const file = fileURLToPath(new URL("../../shared/data.txt", import.meta.url));
 const original = await readFile(file, "utf8");

@@ -18,7 +18,7 @@
 | Mutations                 | Rien à fournir : mutations tRPC/oRPC classiques qui appellent les setters Solid                                                                                                                                        |
 | Ce qu'on abandonne        | Le serveur WS et le client maison de `main`, `defineEndpoint`, `queries.ts`, `mutations.ts`, l'ancien `server-pg`, RxJS                                                                                                |
 | Ce qu'on garde de `main`  | Le monorepo pnpm (pour les exemples), changesets, le workflow de release. Turbo est supprimé                                                                                                                           |
-| Publication               | **Un seul paquet `@reactivly/core`**, découpé en sous-chemins (`@reactivly/core`, `@reactivly/core/pg`, `@reactivly/core/fs`, `@reactivly/core/react`, `@reactivly/core/vue`). Voir la section 6                       |
+| Publication               | **Un seul paquet `@reactivly/core`**, découpé en sous-chemins (`@reactivly/core`, `@reactivly/core/pg`, `@reactivly/core/fs`, `@reactivly/core/client`, `@reactivly/core/react`, puis `@reactivly/core/vue`). Voir la section 6                       |
 
 ## 2. Ce que fournit Reactivly
 
@@ -30,7 +30,8 @@
 | `createPgListener(config)` (`@reactivly/core/pg`)                     | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe                                  |
 | `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration                                                                                                                                                                       |
 | `watchFile(path)` (`@reactivly/core/fs`)                              | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques                                                                                                                         |
-| Hooks React / Vue (plus tard)                                         | Exposent `{ data, status, refreshing, error }` à partir d'un abonnement tRPC/oRPC                                                                                                                                                          |
+| `applyLiveUpdate`, `liveStates` (`@reactivly/core/client`)            | Appliquer les patches de `live(fn, { key })` côté client : aucun transport ne sait le faire. Sans dépendance, pour tout runtime                                                                                                           |
+| `useLiveState()` (`@reactivly/core/react`) ; Vue plus tard            | `[state, onData]` : applique chaque mise à jour dans l'ordre (`useReducer`), même quand React en regroupe plusieurs dans un rendu                                                                                                           |
 
 Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
 
@@ -81,7 +82,7 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 | Dérivé global partagé    | `createMemo(fn, { lazy: true })` : calculé au premier observateur, libéré au dernier             |
 | État de session          | `createRoot((dispose) => ({ …, dispose }))` ; appeler `dispose()` à la fermeture de la connexion |
 | Dérivé async             | `createMemo(async () => …)` ; lire les signaux avant le premier `await`                          |
-| Liste avec patches       | `createProjection(fn, [], { key: "id" })`                                                        |
+| Liste avec patches       | `live(fn, { signal, key: "id" })` sur une projection avec `key` ou une requête live              |
 | Annulation               | `AbortController` + `onCleanup(() => ctrl.abort())`                                              |
 | Debounce                 | `await sleep(ms, undefined, { signal })` en tête du calcul async                                 |
 | Invalidation manuelle    | `refresh(posts)` dans une mutation                                                               |
@@ -129,7 +130,30 @@ interface LiveError {
 
 Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés.
 
-À terme, pour les projections avec `key`, `value` peut être remplacé par un patch (`added` / `updated` / `removed`). Le calcul est peu coûteux : `reconcile` conserve la référence des lignes inchangées, donc une comparaison de références suffit.
+### Patches (`live(fn, { key })`, jalon 6)
+
+Opt-in : avec `key`, `live` émet des `LiveUpdate<T>` ; sans `key`, le protocole ne change pas.
+
+```ts
+type LiveUpdate<T> = LiveState<T> | { status: "patch"; patch: LivePatch<Row>; refreshing: boolean };
+
+interface LivePatch<Row> {
+  key: string;                          // propriété qui porte la clé de chaque ligne
+  removed?: (string | number)[];        // clés des lignes disparues
+  updated?: Row[];                      // lignes modifiées (retrouvées par clé), remplacées sur place
+  added?: [index: number, row: Row][];  // nouvelles lignes, index dans la nouvelle liste, croissants
+  order?: (string | number)[];          // seulement si des lignes conservées ont bougé : toutes les clés
+}
+```
+
+- **Application** : retirer `removed`, remplacer `updated`, puis soit reconstruire selon `order`, soit insérer `added` par index croissants (les lignes conservées gardent leur ordre relatif, donc chaque index est exact au moment de l'insertion).
+- **Base du patch** : la dernière valeur réellement envoyée à ce consommateur (calculée dans la boucle du générateur, pas dans l'effet), donc les états sautés pour un consommateur lent ne cassent rien. `ready` et `error` avec valeur la mettent à jour, `loading` l'efface.
+- **Valeur entière à la place** : première valeur de chaque abonnement (nouvel abonné, reconnexion, changement de transport), valeur qui n'est pas une liste d'objets à clé unique `string` ou `number`, patch qui porterait autant de lignes que la liste (toutes nouvelles ou modifiées, liste vide). `loading` et `error` passent tels quels (une erreur garde sa dernière valeur entière : rare, et le client reste simple).
+- **Comparaison** : par contenu (objets simples, tableaux, dates), contre une copie profonde (`structuredClone`) de ce qui a été envoyé. Garder une référence ne suffit pas : `snapshot` laisse tels quels les tableaux et lignes d'un signal simple, et une ligne modifiée sur place aurait modifié la base aussi (patch vide, client périmé ; relevé par la review de la PR #5). Le raccourci par référence des projections est abandonné au profit de la justesse. Une valeur impossible à copier est envoyée entière la fois suivante. Patches utiles aussi sans projection (`createLiveQuery`, lignes neuves).
+- **Pourquoi opt-in** : un client qui ignore les patches perdrait des données ; avec `key` explicite, le serveur et le client changent ensemble, et `LiveState` reste le type des consommateurs qui n'en veulent pas. `key` est un nom de propriété (pas une fonction) : le client n'a besoin d'aucune configuration, la clé voyage dans le patch.
+- **Côté client** : appliquer chaque mise à jour, dans l'ordre. Lire la « dernière valeur » d'un abonnement (`useSubscription().data`, `experimental_liveOptions` d'oRPC) peut en sauter une entre deux rendus : `onData` + `useLiveState` (tRPC), `experimental_streamedQuery` avec `reducer: applyLiveUpdate` (oRPC + TanStack Query), ou `liveStates(stream)`.
+- **Rien de neuf, rien d'envoyé** : une liste au contenu identique à ce qu'a le client (nouveau tableau d'un filtre, requête relancée sans changement) n'est pas renvoyée. Un patch vide ne part que si `refreshing` change, ou pour sortir d'un état d'erreur. Motif visé : une vue par abonné (un `createMemo` qui filtre un état partagé dans la racine de la connexion), qu'un changement de ligne exclue ne doit pas réveiller.
+- JSON simple : tRPC et oRPC, WebSocket et SSE (vérifié par les tests de bout en bout des exemples).
 
 ## 6. Structure et publication
 
@@ -146,7 +170,8 @@ examples/orpc/
 | `@reactivly/core/pg`                | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
 | `@reactivly/core/fs`                | `watchFile`                                          | —                                                                    |
 | `@reactivly/core/sqlite`            | `createSqliteListener`, `changesTriggerSql`          | — (une fonction de requête, aucun pilote importé)                    |
-| `@reactivly/core/react` (plus tard) | Hook `LiveState`                                     | `react`                                                              |
+| `@reactivly/core/client`            | `applyLiveUpdate`, `applyPatch`, `liveStates`        | — (ni Node, ni Solid : navigateur ou tout runtime)                   |
+| `@reactivly/core/react`             | `useLiveState`                                       | `react`                                                              |
 | `@reactivly/core/vue` (plus tard)   | Composable `LiveState`                               | `vue`                                                                |
 
 Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées optionnelles dans `peerDependenciesMeta`.
@@ -156,7 +181,7 @@ Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées o
 Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ces règles :
 
 1. **Pas de barrel** : l'entrée `@reactivly/core` ne réexporte aucun autre sous-chemin.
-2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, `react` et `vue` n'importent du cœur que des types, pour ne rien embarquer de Node dans le navigateur. Seule exception : les adaptateurs de base de données (`pg`, puis `sqlite` et `mysql`) partagent `src/shared/`, un module interne non exporté qui ne dépend que de Solid (ni Node, ni pilote) et n'importe aucune entrée ni aucun sous-chemin. Le cœur, `fs`, `react` et `vue` ne l'importent pas.
+2. **Pas d'import croisé** : un sous-chemin n'importe que le cœur (`src/index.ts`, ou ses types), jamais un autre sous-chemin. En particulier, les sous-chemins client (`client`, `react`, `vue`) n'importent du cœur que des types (le protocole, `src/core/protocol.ts`, sans import), pour ne rien embarquer de Node ni de Solid dans le navigateur ; `client` n'importe rien d'autre, et `react` et `vue` s'appuient sur `client` (seconde exception à la règle). Seule exception : les adaptateurs de base de données (`pg`, puis `sqlite` et `mysql`) partagent `src/shared/`, un module interne non exporté qui ne dépend que de Solid (ni Node, ni pilote) et n'importe aucune entrée ni aucun sous-chemin. Le cœur, `fs`, `react` et `vue` ne l'importent pas.
 3. **`"sideEffects": false`** dans le `package.json`.
 4. **Aucune dépendance Node** (`node:*`, `pg`, `fs`…) hors de `pg` et `fs`.
 
@@ -165,10 +190,10 @@ Les utilisateurs ne paient que ce qu'ils importent, à condition de respecter ce
 | Règle                | Contrôle                                                                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1, 2, 4              | ESLint `@typescript-eslint/no-restricted-imports` par dossier (`eslint.config.js`)                                                                                                       |
-| 2 (`react` / `vue`)  | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent                                                                                                     |
+| 2 (client)           | Même règle avec `allowTypeImports` : seuls les imports de types vers le cœur passent ; `client` n'importe rien d'autre, `react` et `vue` peuvent importer `client`                       |
 | 1, 2, 4 sur le build | `scripts/check-package.mjs` suit le graphe d'imports de chaque entrée de `dist` et refuse les spécifiers interdits ; une entrée sans règle fait échouer le contrôle                      |
 | 3                    | Même script : `"sideEffects": false` obligatoire                                                                                                                                         |
-| Peers optionnelles   | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `@reactivly/core` et `@reactivly/core/fs`, et `@reactivly/core/pg` doit réclamer `pg` |
+| Peers optionnelles   | Même script : installation du paquet packé dans un dossier vide sans peers optionnelles, import de `@reactivly/core`, `/fs`, `/sqlite`, `/mysql`, `/eslint` et `/client` ; `/pg` doit réclamer `pg` et `/react` doit réclamer `react` |
 | `exports`, types     | `publint --strict` et `attw --profile esm-only` sur le paquet packé                                                                                                                      |
 
 Commande locale : `pnpm check:package`.
@@ -180,7 +205,7 @@ Commande locale : `pnpm check:package`.
 3. ✅ **Pont `live`** : `test/live.test.ts` (11 tests : états, erreurs, consommateur lent, nettoyage, partage d'un memo lazy, isolation des sessions, projections).
 4. ✅ **Adaptateurs** : `@reactivly/core/pg` (client simulé) et `@reactivly/core/fs` (vrais fichiers).
 5. ✅ **Exemples** : `examples/shared` (l'état, écrit uniquement avec Solid, et un Postgres embarqué sans Docker), `examples/trpc` et `examples/orpc` (même état, chacun en WebSocket et en SSE sur le même port, session par cookie, client React). Tests de bout en bout (15 vérifications, pour chaque bibliothèque et chaque transport, dont la reprise de session sur l'autre transport), tests SSE autonomes et test d'annulation oRPC. Voir `examples/README.md`.
-6. **Patches** : `live` émet des patches pour les projections avec `key` ; les hooks client les appliquent.
+6. ✅ **Patches** : `live(fn, { key })` émet la liste entière une fois, puis des patches (`added` avec index, `updated`, `removed`, `order` si des lignes ont bougé), voir la section 5. Opt-in, comparaison par contenu contre une copie de la dernière valeur envoyée à ce consommateur (utile aussi pour `createLiveQuery`, dont les lignes sont neuves) ; `live(fn, options)` avec une `key` élargie en `string` est une erreur de type, pas un flux sans patch. Côté client : `@reactivly/core/client` (`applyLiveUpdate`, `liveStates`, sans dépendance) et `@reactivly/core/react` (`useLiveState`), règles d'isolation et installation propre à jour. Tests : `test/patch.test.ts` (calcul et application, réordonnancement, repli sur la valeur entière, consommateur lent, erreur, aller-retour aléatoire) ; exemples : `posts` en patches, vérifiés pour tRPC et oRPC en WebSocket et SSE (insertion et suppression en patch, liste reconstruite identique à celle d'un nouvel abonné), clients React via `useLiveState` et `experimental_streamedQuery`. Mesure (`bench/src/patches.ts`, 1 000 lignes, 245 Ko) : 317 à 341 octets pour une ligne modifiée, ajoutée ou supprimée (99,9 % de moins), 2,5 Ko pour dix lignes, ~4 Ko quand l'ordre change ; 3 à 5 ms de plus côté serveur par mise à jour (copie et comparaison). Constat : une projection avec `key` coûte cher à lire sur 1 000 lignes (20 à 200 ms par mise à jour pour `reconcile` + `deep` + `snapshot`, contre 4 à 9 ms pour des lignes neuves). Reste : composable Vue ; ordre envoyé en entier (pas de déplacements unitaires) ; pas de patch à l'intérieur d'une ligne ni de listes imbriquées.
 7. **Publication** : ✅ README réécrit autour des motifs Solid (copié dans le paquet au `prepack`), ✅ `release.yml` automatisé avec Changesets : à chaque push sur `main`, une pull request « chore: version packages » est tenue à jour (version et `CHANGELOG.md`) ; sa fusion déclenche les contrôles complets, la publication par trusted publishing (OIDC, sans jeton npm), le tag `vX.Y.Z` et la release GitHub avec la section du changelog et le lien de comparaison avec la version précédente (`scripts/release-info.mjs`). Flux idiomatique de Changesets, sur `main` seul (une branche `develop` alignée sur npm a été envisagée puis écartée) : chaque changement arrive par sa propre pull request, avec son changeset. La publication passe par `npm publish` (trusted publishing éprouvé), pas par `changeset publish`. Outillage (décembre 2026) : pnpm 12, Changesets CLI v3 et `changesets/action@v2` ; les scripts de build des dépendances sont bloqués sauf ceux listés dans `allowBuilds` (`pnpm-workspace.yaml` : esbuild et les binaires de Postgres embarqué). Outils de développement à jour (ESLint 10, Vitest 5, TypeScript 6.0 : typescript-eslint n'accepte pas encore TypeScript 7), `pnpm audit` sans vulnérabilité ; le paquet publié n'a aucune dépendance d'exécution. Nom publié : `@reactivly/core` (`reactivly` est refusé par npm, trop proche de `reactify`). ✅ `@reactivly/core@0.1.0` publié (décembre 2026).
 8. **Adaptateurs de base de données** :
    - ✅ **Module commun** `src/shared/tables.ts` : `tableName` (texte ou table Drizzle, tout dialecte), citation SQL, compteurs de changements par nom en accessors paresseux (`createChannels` : `start` au premier lecteur, `stop` après le dernier), `tableAccessor`. `pg` refactoré dessus, comportement inchangé (tests unitaires et de bout en bout sur Postgres).
