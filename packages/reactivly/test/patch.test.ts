@@ -407,6 +407,52 @@ describe("live with key", () => {
     await gen.return();
   });
 
+  it("a row mutated in place is sent even when the array is the same one", async () => {
+    const list = rows(1, 2, 3);
+    const [version, setVersion] = createSignal(0);
+    const gen = live(() => (version(), list), { key: "id" });
+    await gen.next();
+    list[0]!.name = "new"; // same array, same row object
+    setVersion(1);
+    await settle();
+    expect((await gen.next()).value).toEqual({
+      status: "patch",
+      patch: { key: "id", updated: [row(1, "new")] },
+      refreshing: false,
+    });
+    await gen.return();
+  });
+
+  it("a value with the same content is not sent again, list or not", async () => {
+    for (const value of [rows(1, 2), [row(1), row(1)], [], null] as (Row[] | null)[]) {
+      const [version, setVersion] = createSignal(0);
+      const ctrl = new AbortController();
+      const c = client(live(() => (version(), value), { signal: ctrl.signal, key: "id" }));
+      await settle();
+      setVersion(1);
+      await settle();
+      ctrl.abort();
+      await c.done;
+      expect(c.updates).toEqual([{ status: "ready", value, refreshing: false }]);
+    }
+  });
+
+  it("rows without a prototype (node:sqlite) are patched", async () => {
+    const bare = (r: Row): Row => Object.assign(Object.create(null) as Row, r);
+    const [list, setList] = createSignal<Row[]>(rows(1, 2, 3).map(bare));
+    const gen = live(list, { key: "id" });
+    await gen.next();
+    setList([row(1), row(2, "two"), row(3)].map(bare));
+    await settle();
+    const { value } = await gen.next();
+    expect(JSON.parse(JSON.stringify(value))).toEqual({
+      status: "patch",
+      patch: { key: "id", updated: [row(2, "two")] },
+      refreshing: false,
+    });
+    await gen.return();
+  });
+
   it("options with a widened key are a type error, not a whole-state stream", () => {
     const [list] = createSignal<Row[]>(rows(1));
     const options = { signal: new AbortController().signal, key: "id" as string };

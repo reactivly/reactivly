@@ -70,19 +70,29 @@ async function measure(change: Change, fresh: boolean, keyed: boolean) {
   await gen.next(); // the whole list: the same in both modes
   let bytes = 0;
   let patches = 0;
-  const start = process.hrtime.bigint();
+  let whole = 0;
+  // Computed before the clock starts. A change that leaves the same content (reversing one row)
+  // is dropped: `live` sends nothing for it with `key`, so waiting for it would never end.
+  const steps: Post[][] = [];
   for (let i = 1; i <= updates; i++) {
-    rows = change(rows, i);
-    setSource(rows);
+    const after = change(rows, i);
+    if (JSON.stringify(after) !== JSON.stringify(rows)) steps.push(after);
+    rows = after;
+  }
+  const start = process.hrtime.bigint();
+  for (const step of steps) {
+    setSource(step);
     flush();
     const { value } = await gen.next();
     if (value?.status === "patch") patches++;
+    else whole++;
     bytes += JSON.stringify(value).length;
   }
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   await gen.return();
   await tick();
-  return { bytes: bytes / updates, ms: ms / updates, patches };
+  const sent = Math.max(1, steps.length);
+  return { bytes: bytes / sent, ms: ms / sent, patches, whole };
 }
 
 const full = JSON.stringify(Array.from({ length: size }, post)).length;
@@ -94,7 +104,11 @@ for (const [name, change] of Object.entries(changes))
   for (const fresh of [false, true]) {
     const whole = await measure(change, fresh, false);
     const patched = await measure(change, fresh, true);
-    const fallback = patched.patches < updates ? ` (${updates - patched.patches} sent whole)` : "";
+    if (!whole.bytes) {
+      console.log(`| ${name} | ${fresh ? "fresh rows" : "projection"} | no change | | | |`);
+      continue;
+    }
+    const fallback = patched.whole ? ` (${patched.whole} sent whole)` : "";
     console.log(
       `| ${name} | ${fresh ? "fresh rows" : "projection"} | ${kb(whole.bytes)} | ${kb(patched.bytes)}${fallback} | ` +
         `${(100 * (1 - patched.bytes / whole.bytes)).toFixed(1)}% | ${whole.ms.toFixed(2)} / ${patched.ms.toFixed(2)} ms |`

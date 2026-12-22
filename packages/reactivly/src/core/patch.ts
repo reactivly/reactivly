@@ -4,11 +4,19 @@ import type { LiveKey, LivePatch } from "./protocol.js";
 const isKey = (k: unknown): k is LiveKey =>
   typeof k === "string" || (typeof k === "number" && Number.isFinite(k));
 
+/** Plain objects, with or without a prototype (rows of `node:sqlite` have none). */
+const isPlain = (value: object) => {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 /** Same JSON content: plain objects, arrays, dates and primitives. */
-function equal(a: unknown, b: unknown): boolean {
+export function equal(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  // `structuredClone` gives a prototype to objects that have none: both are plain.
+  const plain = isPlain(a);
+  if (plain ? !isPlain(b) : Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (Array.isArray(a)) {
     const other = b as unknown[];
     if (a.length !== other.length) return false;
@@ -16,8 +24,7 @@ function equal(a: unknown, b: unknown): boolean {
     return true;
   }
   if (a instanceof Date) return a.getTime() === (b as Date).getTime();
-  const proto = Object.getPrototypeOf(a);
-  if (proto !== Object.prototype && proto !== null) return false; // other classes: by reference
+  if (!plain) return false; // other classes: by reference
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
   for (const k of ka) {
