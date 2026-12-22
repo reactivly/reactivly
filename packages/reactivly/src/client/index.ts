@@ -1,6 +1,6 @@
 // `@reactivly/core/client`: the client side of `live()`, for any runtime (browser, Node, Deno…)
 // and any transport. No dependency; only types come from the core.
-import type { LiveKey, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
+import type { LiveKey, LivePatch, LiveRowChange, LiveState, LiveUpdate } from "../core/protocol.js";
 
 export type {
   LiveError,
@@ -8,9 +8,17 @@ export type {
   LiveKeyOf,
   LivePatch,
   LiveRow,
+  LiveRowChange,
   LiveState,
   LiveUpdate,
 } from "../core/protocol.js";
+
+/** The row with its changed properties; a new object, unchanged values keep their reference. */
+function applyChange<Row>(row: Row, [, set, unset]: LiveRowChange<Row>): Row {
+  const result = { ...row, ...set };
+  for (const name of unset ?? []) delete (result as Record<string, unknown>)[name];
+  return result;
+}
 
 /** Applies a patch to a list. Never mutates `list`; unchanged rows keep their reference. */
 export function applyPatch<Row>(list: readonly Row[], patch: LivePatch<Row>): Row[] {
@@ -18,10 +26,13 @@ export function applyPatch<Row>(list: readonly Row[], patch: LivePatch<Row>): Ro
   const keyOf = (row: Row) => (row as Record<string, unknown>)[key] as LiveKey;
   const removed = new Set(patch.removed);
   const updated = new Map(patch.updated?.map((row) => [keyOf(row), row]));
+  const changed = new Map(patch.changed?.map((change) => [change[0], change]));
   const result: Row[] = [];
   for (const row of list) {
     const k = keyOf(row);
-    if (!removed.has(k)) result.push(updated.get(k) ?? row);
+    if (removed.has(k)) continue;
+    const change = changed.get(k);
+    result.push(change ? applyChange(row, change) : (updated.get(k) ?? row));
   }
   if (patch.order) {
     const rows = new Map(result.map((row) => [keyOf(row), row]));

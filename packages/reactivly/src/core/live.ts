@@ -28,6 +28,12 @@ export interface LivePatchOptions<T> extends LiveOptions {
    * with `applyLiveUpdate` from `@reactivly/core/client`.
    */
   key: LiveKeyOf<T>;
+  /**
+   * Sends only the properties that changed in a row, instead of the whole row: worth it when
+   * rows change often and little (positions, counters). Clients must run
+   * `@reactivly/core/client` 0.5 or later: older ones ignore these changes.
+   */
+  partial?: boolean;
 }
 
 const defaultFormatError = (error: unknown): LiveError => ({
@@ -63,7 +69,7 @@ function copySent<T>(value: T, same: readonly unknown[] = []): { value: T } | un
 }
 
 const isEmptyPatch = (patch: LivePatch<unknown>) =>
-  !patch.removed && !patch.updated && !patch.added && !patch.order;
+  !patch.removed && !patch.updated && !patch.changed && !patch.added && !patch.order;
 
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
@@ -98,13 +104,13 @@ export function live<T>(
 export function live<T>(
   fn: () => T,
   // `key?: undefined`: options holding a `key` widened to `string` must not land here.
-  options?: LiveOptions & { key?: undefined }
+  options?: LiveOptions & { key?: undefined; partial?: undefined }
 ): AsyncGenerator<LiveState<T>, void, undefined>;
 export async function* live<T>(
   fn: () => T,
-  options: LiveOptions & { key?: string } = {}
+  options: LiveOptions & { key?: string; partial?: boolean } = {}
 ): AsyncGenerator<LiveUpdate<T>, void, undefined> {
-  const { signal, formatError = defaultFormatError, key } = options;
+  const { signal, formatError = defaultFormatError, key, partial } = options;
   if (signal?.aborted) return;
 
   let next: LiveState<T> | undefined;
@@ -185,7 +191,7 @@ export async function* live<T>(
       return state;
     }
     const same: unknown[] = [];
-    const patch = diffList<never>(base.value, state.value, key, same);
+    const patch = diffList<never>(base.value, state.value, key, same, partial);
     sent = copySent(state.value, same);
     const unchanged = patch ? isEmptyPatch(patch) : equal(base.value, state.value);
     // A new list with the same content (a filtered view whose excluded rows changed): only a
