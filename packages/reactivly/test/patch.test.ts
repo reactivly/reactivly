@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { createMemo, createProjection, createSignal, flush } from "@solidjs/signals";
 import { live, type LiveState, type LiveUpdate } from "../src/index.js";
-import { copy, diffList } from "../src/core/patch.js";
+import { copy, diffList, equal } from "../src/core/patch.js";
 import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -166,6 +166,52 @@ describe("copy", () => {
     const cycle = copy(parent) as { children: { parent: object }[] };
     expect(cycle).not.toBe(parent);
     expect(cycle.children[0]!.parent).toBe(cycle);
+  });
+
+  it("equal ends on cycles and shared objects", () => {
+    type Node = { n: number; next?: Node };
+    const ring = (...values: number[]) => {
+      const nodes: Node[] = values.map((n) => ({ n }));
+      nodes.forEach((node, i) => (node.next = nodes[(i + 1) % nodes.length]));
+      return nodes[0]!;
+    };
+    expect(equal(ring(1, 2), ring(1, 2))).toBe(true);
+    expect(equal(ring(1, 2), ring(1, 3))).toBe(false);
+    expect(equal(ring(1, 1), ring(1, 1, 1))).toBe(true); // same content, met in other pairs
+    expect(equal(ring(1, 1), ring(1, 1, 2))).toBe(false);
+
+    const deep = (leaf: number) => {
+      let value: object = { leaf };
+      for (let i = 0; i < 40; i++) value = { left: value, right: [value] };
+      return value;
+    };
+    expect(equal(deep(1), deep(1))).toBe(true);
+    expect(equal(deep(1), deep(2))).toBe(false);
+  });
+
+  it.each([false, true])("compares rows with a cycle (partial: %s)", (partial) => {
+    const cyclic = (name: string) => {
+      const item: Record<string, unknown> = { id: 1, a: 1, b: 2, c: 3 };
+      item.self = item;
+      item.name = name;
+      return item;
+    };
+    const other = { id: 2, a: 1, b: 2, c: 3 };
+    const base = copy([cyclic("x"), other]);
+    expect(diffList(base, [cyclic("x"), other], "id", [], partial)).toEqual({ key: "id" });
+    const patch = diffList<{ id: number }>(base, [cyclic("y"), other], "id", [], partial)!;
+    expect(patch.updated ?? patch.changed).toHaveLength(1);
+  });
+
+  it("partial: sends an own property equal to the one the old row inherits", () => {
+    const base = { id: 1, a: 1, b: 2, c: 3, d: 4 };
+    const next = { id: 1, b: 2, c: 3, d: 4 };
+    Object.defineProperty(next, "__proto__", { value: Object.prototype, enumerable: true });
+    const other = { id: 2, a: 1, b: 2, c: 3, d: 4 };
+    const { changed } = diffList<typeof next>([base, other], [next, other], "id", [], true)!;
+    const [, set, unset] = changed![0]!;
+    expect(Object.keys(set)).toEqual(["__proto__"]);
+    expect(unset).toEqual(["a"]);
   });
 
   it("throws on what has no copy", () => {

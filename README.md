@@ -331,9 +331,12 @@ One dedicated connection, shared by every channel. A channel is `LISTEN`ed only 
 ```ts
 const listener = createPgListener({ connectionString });  // or { client: () => new pg.Client(…) } (not a pooled one)
 const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
-const raw$ = listener.channel("jobs");  // Accessor<number>: counts notifications on any channel
+const raw$ = listener.channel("jobs");  // Accessor<number>: goes up at each notification on any channel
 await listener.close();
 ```
+
+The number of `channel()` also goes up once the channel is observed, at first and after a reconnection, for what was sent
+before. A change means "read your data again", not that a notification arrived.
 
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.

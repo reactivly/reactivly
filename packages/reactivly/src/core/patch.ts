@@ -10,26 +10,40 @@ const isPlain = (value: object) => {
   return proto === Object.prototype || proto === null;
 };
 
-/** Same JSON content: plain objects, arrays, dates and primitives. */
-export function equal(a: unknown, b: unknown): boolean {
+/**
+ * Same JSON content: plain objects, arrays, dates and primitives. `compared` has the pairs of
+ * objects already met, for cycles and shared objects: such a pair is equal so far, as the first
+ * difference ends the whole comparison. Created for nested values only: most rows are flat.
+ */
+export function equal(a: unknown, b: unknown, compared?: Map<object, Set<object>>): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   // `structuredClone` gives a prototype to objects that have none: both are plain.
   const plain = isPlain(a);
   if (plain ? !isPlain(b) : Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-  if (Array.isArray(a)) {
+  if (a instanceof Date) return a.getTime() === (b as Date).getTime();
+  const list = Array.isArray(a);
+  if (!plain && !list) return false; // other classes: by reference
+  if (compared) {
+    const others = compared.get(a);
+    if (others?.has(b)) return true;
+    if (others) others.add(b);
+    else compared.set(a, new Set([b]));
+  }
+  if (list) {
     const other = b as unknown[];
     if (a.length !== other.length) return false;
-    for (let i = 0; i < a.length; i++) if (!equal(a[i], other[i])) return false;
+    for (let i = 0; i < a.length; i++)
+      if (a[i] !== other[i] && !equal(a[i], other[i], (compared ??= new Map()))) return false;
     return true;
   }
-  if (a instanceof Date) return a.getTime() === (b as Date).getTime();
-  if (!plain) return false; // other classes: by reference
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
   for (const k of ka) {
     if (!Object.hasOwn(b, k)) return false;
-    if (!equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+    const x = (a as Record<string, unknown>)[k];
+    const y = (b as Record<string, unknown>)[k];
+    if (x !== y && !equal(x, y, (compared ??= new Map()))) return false;
   }
   return true;
 }
@@ -87,7 +101,6 @@ function changeOf(
   for (const name of names) {
     const value = row[name];
     if (value === undefined) sameNames = false;
-    else if (old[name] === value) continue;
     else if (!Object.hasOwn(old, name)) {
       sameNames = false;
       assign((set ??= {}), name, value);
