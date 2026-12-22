@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pgTable, serial } from "drizzle-orm/pg-core";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
-import { live, type LiveState } from "../src/index.js";
+import { createLiveQuery, live, type LiveState } from "../src/index.js";
 import { createChannels, quoteIdent, quoteLiteral, tableAccessor, tableName } from "../src/shared/tables.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -155,6 +155,58 @@ describe("createChannels", () => {
     expect(flushes).toBeLessThanOrEqual(Math.ceil(elapsed / 200) + 1); // at most one per window
     expect(flushes).toBeLessThan(notifications / 2);
     await reads.stop();
+  });
+
+  it("a channel first read inside a query outlives the runs of that query", async () => {
+    const { calls, channels } = setup();
+    let runs = 0;
+    const query = createLiveQuery(async () => {
+      channels.channel("items")();
+      return ++runs;
+    });
+    const reader = observe(() => query());
+    await settle();
+    for (let i = 0; i < 5; i++) {
+      channels.notify("items");
+      await settle();
+    }
+    expect(runs).toBe(6);
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 6 });
+    await reader.stop();
+    expect(calls.at(-1)).toBe("stop items");
+  });
+
+  it("re-runs the readers once the source observes the channel", async () => {
+    let observed!: () => void;
+    const channels = createChannels({
+      start: () => new Promise<void>((r) => (observed = r)),
+      stop: () => {},
+    });
+    let stored = 1;
+    const read = channels.channel("items");
+    const reader = observe(() => (read(), stored));
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 1 });
+    stored = 2; // written before the source observes the channel: not notified
+    observed();
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "ready", value: 2 });
+    await reader.stop();
+  });
+
+  it("a source that failed while it started keeps its error", async () => {
+    let observed!: () => void;
+    const channels = createChannels({
+      start: () => new Promise<void>((r) => (observed = r)),
+      stop: () => {},
+    });
+    const reader = observe(channels.channel("items"));
+    await settle();
+    channels.fail(new Error("connection lost"));
+    observed();
+    await settle();
+    expect(reader.states.at(-1)).toMatchObject({ status: "error", error: { message: "connection lost" } });
+    await reader.stop();
   });
 
   it("tableAccessor() returns the table and tracks its channel", async () => {

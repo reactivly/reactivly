@@ -65,6 +65,7 @@ function listen(mode?: SqliteListenerMode, interval = 1000, debounce?: number) {
 function observe(listener: ReturnType<typeof listen>["listener"], table: Parameters<typeof listener.table>[0]) {
   const table$ = listener.table(table);
   let runs = 0;
+  let initial = 0;
   const reader = createMemo(() => (table$(), ++runs), { lazy: true });
   const ctrl = new AbortController();
   const states: LiveState<number>[] = [];
@@ -73,7 +74,13 @@ function observe(listener: ReturnType<typeof listen>["listener"], table: Paramet
   })();
   return {
     states,
-    runs: () => runs,
+    /** Runs, the one made when the listener starts observing left out once `started()`. */
+    runs: () => runs - initial,
+    /** Waits until the listener observes the table: the reader re-runs then. */
+    async started() {
+      await until(() => runs === 2);
+      initial = 1;
+    },
     async stop() {
       ctrl.abort();
       await done;
@@ -109,7 +116,7 @@ describe("createSqliteListener, failures", () => {
       if (mode === "triggers") app.exec(changesTriggerSql(items));
       const { listener, stats } = listen(mode, 50);
       const reader = observe(listener, items);
-      await until(() => reader.runs() === 1);
+      await reader.started();
       await sleep(100);
 
       stats.broken = true;
@@ -133,10 +140,10 @@ describe("createSqliteListener, failures", () => {
     app.exec(changesTriggerSql(items));
     const { listener, stats } = listen("triggers", 50);
     const first = observe(listener, items);
-    await until(() => first.runs() === 1);
+    await first.started();
     await first.stop();
     const second = observe(listener, items);
-    await until(() => second.runs() === 1);
+    await second.started();
     await sleep(100);
     const before = stats.queries;
     // No write, no file event: only the polling queries.
@@ -170,7 +177,7 @@ describe("createSqliteListener, triggers mode", () => {
   it("re-runs the readers of a table after a commit to it, from any connection", async () => {
     const { listener } = listen();
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(50);
 
     app.prepare("INSERT INTO items (name) VALUES ('from the app')").run();
@@ -190,7 +197,7 @@ describe("createSqliteListener, triggers mode", () => {
   it("groups a burst of commits, and waits for the commit", async () => {
     const { listener } = listen();
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(50);
 
     app.exec("BEGIN");
@@ -214,7 +221,7 @@ describe("createSqliteListener, triggers mode", () => {
     expect(stats.queries).toBe(0); // nobody reads: no query, no polling
 
     const first = observe(listener, items);
-    await until(() => first.runs() === 1);
+    await first.started();
     await sleep(100);
     expect(stats.queries).toBeGreaterThan(0);
     await first.stop();
@@ -224,7 +231,7 @@ describe("createSqliteListener, triggers mode", () => {
     expect(stats.queries).toBe(after); // stopped: polling off
 
     const second = observe(listener, items);
-    await until(() => second.runs() === 1);
+    await second.started();
     await sleep(50);
     app.prepare("INSERT INTO items (name) VALUES ('again')").run();
     await until(() => second.runs() === 2);
@@ -250,7 +257,7 @@ describe("createSqliteListener, data_version mode", () => {
   it("needs no trigger, and re-runs every watched table on any commit", async () => {
     const { listener } = listen("data_version");
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(50);
 
     app.prepare("INSERT INTO items (name) VALUES ('a')").run();
@@ -266,7 +273,7 @@ describe("createSqliteListener, data_version mode", () => {
     // A 10 s debounce: within this test, only the 100 ms interval can notice the commit.
     const { listener } = listen("data_version", 100, 10_000);
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(50);
     connect().prepare("INSERT INTO items (name) VALUES ('b')").run();
     await until(() => reader.runs() === 2, 1000);

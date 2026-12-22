@@ -73,6 +73,7 @@ const triggers = (extra: Partial<MysqlListenerConfig> = {}) =>
 function observe(listener: MysqlListener, table: Parameters<MysqlListener["table"]>[0]) {
   const table$ = listener.table(table);
   let runs = 0;
+  let initial = 0;
   const reader = createMemo(() => (table$(), ++runs), { lazy: true });
   const ctrl = new AbortController();
   const states: LiveState<number>[] = [];
@@ -81,7 +82,13 @@ function observe(listener: MysqlListener, table: Parameters<MysqlListener["table
   })();
   return {
     states,
-    runs: () => runs,
+    /** Runs, the one made when the listener starts observing left out once `started()`. */
+    runs: () => runs - initial,
+    /** Waits until the listener observes the table: the reader re-runs then. */
+    async started() {
+      await until(() => runs === 2);
+      initial = 1;
+    },
     async stop() {
       ctrl.abort();
       await done;
@@ -130,7 +137,7 @@ describe("createMysqlListener, binlog mode", () => {
   it("re-runs the readers of a table after each commit to it, and only then", async () => {
     const listener = binlog();
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(200); // the stream is open
 
     await app.query("INSERT INTO items (name) VALUES ('a')");
@@ -164,7 +171,7 @@ describe("createMysqlListener, binlog mode", () => {
   it("groups a burst of commits into one re-run per batch window", async () => {
     const listener = binlog({ batch: 300 });
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(200);
 
     for (let i = 0; i < 20; i++) await app.query("INSERT INTO items (name) VALUES (?)", [`row ${i}`]);
@@ -180,7 +187,7 @@ describe("createMysqlListener, binlog mode", () => {
     const before = await binlogDumps();
     const a = observe(listener, items);
     const b = observe(listener, "other");
-    await until(() => a.runs() === 1 && b.runs() === 1);
+    await Promise.all([a.started(), b.started()]);
     await sleep(200);
     expect(await binlogDumps()).toBe(before + 1);
 
@@ -197,7 +204,7 @@ describe("createMysqlListener, binlog mode", () => {
     expect(await binlogDumps()).toBe(before);
 
     const c = observe(listener, items); // reopens
-    await until(() => c.runs() === 1);
+    await c.started();
     await sleep(200);
     await app.query("INSERT INTO items (name) VALUES ('again')");
     await until(() => c.runs() === 2);
@@ -207,7 +214,7 @@ describe("createMysqlListener, binlog mode", () => {
   it("opens a new stream when the binlog connection is killed, then re-runs the readers", async () => {
     const listener = binlog({ reconnect: { minDelay: 50, maxDelay: 200 } });
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await app.query(`KILL ${await dumpId()}`);
     await until(() => reader.states.some((s) => s.status === "error"));
     await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
@@ -220,7 +227,7 @@ describe("createMysqlListener, binlog mode", () => {
   it("reconnect: false: a later reader reopens the stream and re-runs the readers that had the error", async () => {
     const listener = binlog({ reconnect: false });
     const a = observe(listener, items);
-    await until(() => a.runs() === 1);
+    await a.started();
     await app.query(`KILL ${await dumpId()}`);
     await until(() => a.states.some((s) => s.status === "error"));
     await sleep(300);
@@ -257,7 +264,7 @@ describe("createMysqlListener, triggers mode", () => {
   it("re-runs the readers of a table after each commit to it, and only then", async () => {
     const listener = triggers();
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(150); // the baseline is read
 
     await app.query("INSERT INTO items (name) VALUES ('a')");
@@ -282,7 +289,7 @@ describe("createMysqlListener, triggers mode", () => {
   it("sees concurrent writers on every connection", async () => {
     const listener = triggers({ interval: 1000 });
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(150);
 
     await Promise.all(Array.from({ length: 8 }, (_, i) => app.query("INSERT INTO items (name) VALUES (?)", [`w${i}`])));
@@ -302,7 +309,7 @@ describe("createMysqlListener, triggers mode", () => {
       },
     });
     const reader = observe(listener, items);
-    await until(() => reader.runs() === 1);
+    await reader.started();
     await sleep(150);
     broken = true;
     await until(() => reader.states.some((s) => s.status === "error"));
