@@ -1,5 +1,21 @@
 # @reactivly/core
 
+## 0.5.0
+
+### Minor Changes
+
+- ed99739: Add `partial` to `live(fn, { key, partial: true })`: a row sends only the properties that changed (`changed` in the patch: properties to set, names to delete), for rows that change often and little. When all 100 rows of a list change 2 properties of 8, an update takes 4 KB instead of 11. Off by default: clients must run this version of `@reactivly/core/client` or `/react` before a server turns it on, 0.4 ignores these changes.
+
+### Patch Changes
+
+- 13e309b: `live(fn, { key })` no longer fails with a `RangeError` on rows that contain themselves (for transports that can send them, such as superjson).
+- 56641bb: `live(fn, { key })` uses less CPU: it copies only the rows that changed instead of the whole list at each update. With 100 subscribers to a list of 100 rows, an update takes 2 to 5 times less server time. What is sent does not change.
+- ef3ea2f: Three cases where a live query missed changes:
+
+  - `listener.table()` or `listener.channel()` called inside a query, not at module level, stopped notifying after the first change.
+  - A write made between the first read of a table and the moment the listener observes it (`LISTEN` active, binlog open, first counters read) was not seen until the next one. Readers now run once more when the observation starts.
+  - A write made while a query was running closed the observation of its tables until the next run: a change in between could be missed. What a query reads now stays observed.
+
 ## 0.4.0
 
 ### Minor Changes
