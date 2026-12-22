@@ -1,5 +1,5 @@
 // Computes the patch from the list a client has to the new one (`live(fn, { key })`).
-import type { LiveKey, LivePatch } from "./protocol.js";
+import type { LiveKey, LivePatch, LiveRowChange } from "./protocol.js";
 
 const isKey = (k: unknown): k is LiveKey =>
   typeof k === "string" || (typeof k === "number" && Number.isFinite(k));
@@ -35,25 +35,74 @@ export function equal(a: unknown, b: unknown): boolean {
 }
 
 /**
- * A deep copy of plain data, several times faster than `structuredClone`, which copies the
- * rest (class instances, maps...) and throws on what has no copy (functions, symbols).
+ * A deep copy of plain data, about twice as fast as `structuredClone`, which copies the
+ * rest (class instances, maps...) and throws on what has no copy (functions, symbols). An object
+ * found several times is copied once, as `structuredClone` does: `copies` has the copy of each
+ * object already met, registered before its content for cycles. Pass the same map to copy
+ * several rows of a list.
  */
-export function copy<T>(value: T): T;
-export function copy(value: unknown): unknown {
+export function copy<T>(value: T, copies?: Map<object, unknown>): T;
+export function copy(value: unknown, copies = new Map<object, unknown>()): unknown {
   if (typeof value === "function" || typeof value === "symbol") return structuredClone(value);
   if (typeof value !== "object" || value === null) return value;
-  if (Array.isArray(value)) return value.map((item) => copy(item));
-  if (!isPlain(value)) return structuredClone(value);
-  const out: Record<string, unknown> = {};
-  for (const k of Object.keys(value)) {
-    const v = copy((value as Record<string, unknown>)[k]);
-    // Assigning `__proto__` (a key `JSON.parse` can create) would set the prototype.
-    if (k === "__proto__")
-      Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
-    else out[k] = v;
+  const known = copies.get(value);
+  if (known) return known;
+  if (Array.isArray(value)) {
+    const list: unknown[] = new Array(value.length);
+    copies.set(value, list);
+    value.forEach((item, i) => (list[i] = copy(item, copies)));
+    return list;
   }
+  if (!isPlain(value)) {
+    const clone = structuredClone(value);
+    copies.set(value, clone);
+    return clone;
+  }
+  const out: Record<string, unknown> = {};
+  copies.set(value, out);
+  for (const k of Object.keys(value)) assign(out, k, copy((value as Record<string, unknown>)[k], copies));
   return out;
 }
+
+/** `target[k] = value`, also for `__proto__` (a key `JSON.parse` can create). */
+function assign(target: Record<string, unknown>, k: string, value: unknown) {
+  if (k === "__proto__")
+    Object.defineProperty(target, k, { value, enumerable: true, configurable: true, writable: true });
+  else target[k] = value;
+}
+
+/**
+ * What changed from `old` to `row`, property by property; `undefined` if nothing did.
+ * A property set to `undefined` counts as absent, as in JSON.
+ */
+function changeOf(
+  old: Record<string, unknown>,
+  row: Record<string, unknown>,
+  k: LiveKey
+): LiveRowChange<Record<string, unknown>> | undefined {
+  let set: Record<string, unknown> | undefined;
+  let unset: string[] | undefined;
+  const names = Object.keys(row);
+  let sameNames = true; // every property of `row` is in `old`, none is undefined
+  for (const name of names) {
+    const value = row[name];
+    if (value === undefined) sameNames = false;
+    else if (old[name] === value) continue;
+    else if (!Object.hasOwn(old, name)) {
+      sameNames = false;
+      assign((set ??= {}), name, value);
+    } else if (!equal(old[name], value)) assign((set ??= {}), name, value);
+  }
+  const oldNames = Object.keys(old);
+  if (!sameNames || oldNames.length !== names.length)
+    for (const name of oldNames)
+      if (old[name] !== undefined && (!Object.hasOwn(row, name) || row[name] === undefined))
+        (unset ??= []).push(name);
+  if (!set && !unset) return undefined;
+  return unset ? [k, set ?? {}, unset] : [k, set!];
+}
+
+const sizeOf = (row: unknown) => Object.keys(row as object).length;
 
 /** Keys of a list, in order; `undefined` if a row is not an object with a unique key. */
 function keysOf(list: readonly unknown[], key: string): LiveKey[] | undefined {
@@ -74,6 +123,10 @@ function keysOf(list: readonly unknown[], key: string): LiveKey[] | undefined {
  * lists, a row without a unique string or number key, or a patch that would carry as many rows
  * as the list itself.
  *
+ * With `partial`, a row of which only some properties changed goes in `changed`, with these
+ * properties only. The full value is then sent when the patch would carry as many properties
+ * as the list, so a patch is still worth it when every row changed a little.
+ *
  * Rows are compared by content (a same reference is equal at once). `live` keeps a copy of
  * what it sent as `prev`, so a row mutated in place is still seen as changed.
  *
@@ -84,7 +137,8 @@ export function diffList<Row>(
   prev: unknown,
   next: unknown,
   key: string,
-  same?: unknown[]
+  same?: unknown[],
+  partial = false
 ): LivePatch<Row> | undefined {
   if (!Array.isArray(prev) || !Array.isArray(next)) return undefined;
   const prevKeys = keysOf(prev, key);
@@ -96,17 +150,40 @@ export function diffList<Row>(
   const after = new Set(nextKeys);
 
   const updated: Row[] = [];
+  const changed: LiveRowChange<Row>[] = [];
+  // How much the patch carries: rows, or properties with `partial`.
+  const size = (row: unknown) => (partial ? sizeOf(row) : 1);
+  let carried = 0;
   const added: [number, Row][] = [];
   const kept: LiveKey[] = [];
   nextKeys.forEach((k, i) => {
     const row = next[i] as Row;
-    if (!before.has(k)) return void added.push([i, row]);
+    if (!before.has(k)) {
+      carried += size(row);
+      return void added.push([i, row]);
+    }
     kept.push(k);
     const old = before.get(k);
-    if (old !== row && !equal(old, row)) updated.push(row);
-    else if (same) same[i] = old;
+    if (partial && isPlain(old as object) && isPlain(row as object)) {
+      const change = changeOf(old as Record<string, unknown>, row as Record<string, unknown>, k);
+      if (change) {
+        const changeSize = 1 + sizeOf(change[1]) + (change[2]?.length ?? 0);
+        const rowSize = size(row);
+        carried += Math.min(changeSize, rowSize);
+        if (changeSize < rowSize) changed.push(change as LiveRowChange<Row>);
+        else updated.push(row); // nearly everything changed: the row itself is as small
+        return;
+      }
+    } else if (old !== row && !equal(old, row)) {
+      carried += size(row);
+      return void updated.push(row);
+    }
+    if (same) same[i] = old;
   });
-  if (updated.length + added.length >= next.length) return undefined;
+  // Counts the list only until it carries more than the patch: usually a few rows.
+  let total = 0;
+  for (let i = 0; i < next.length && total <= carried; i++) total += size(next[i]);
+  if (carried >= total) return undefined;
 
   const removed = prevKeys.filter((k) => !after.has(k));
   let moved = false;
@@ -118,6 +195,7 @@ export function diffList<Row>(
   const patch: LivePatch<Row> = { key };
   if (removed.length) patch.removed = removed;
   if (updated.length) patch.updated = updated;
+  if (changed.length) patch.changed = changed;
   if (added.length) patch.added = added;
   if (moved) patch.order = nextKeys;
   return patch;

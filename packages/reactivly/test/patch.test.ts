@@ -144,6 +144,30 @@ describe("copy", () => {
     expect(JSON.stringify(copied)).toBe(JSON.stringify(value));
   });
 
+  it("copies a shared object once, and follows cycles", () => {
+    const at = new Date(0);
+    const leaf = { n: 1, at };
+    const shared = copy({ left: leaf, right: leaf, list: [leaf], at });
+    expect(shared).toEqual({ left: leaf, right: leaf, list: [leaf], at });
+    expect(shared.left).not.toBe(leaf);
+    expect(shared.right).toBe(shared.left);
+    expect(shared.list[0]).toBe(shared.left);
+    expect(shared.at).not.toBe(at);
+    expect(shared.at).toBe(shared.left.at);
+
+    // 41 objects, but 2^41 paths: copying each path would never end.
+    let deep: object = { leaf: 1 };
+    for (let i = 0; i < 40; i++) deep = { left: deep, right: deep };
+    const { left, right } = copy(deep) as { left: object; right: object };
+    expect(right).toBe(left);
+
+    const parent: { children: object[] } = { children: [] };
+    parent.children.push({ parent });
+    const cycle = copy(parent) as { children: { parent: object }[] };
+    expect(cycle).not.toBe(parent);
+    expect(cycle.children[0]!.parent).toBe(cycle);
+  });
+
   it("throws on what has no copy", () => {
     expect(() => copy({ fn: () => 1 })).toThrow();
     expect(() => copy([Symbol("s")])).toThrow();
@@ -551,5 +575,146 @@ describe("live with key", () => {
     void live(list, options);
     expectTypeOf(live(list, { key: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
     expectTypeOf(live(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
+  });
+});
+
+describe("partial rows", () => {
+  type Player = { id: string; x: number; z: number; name: string; target?: string; pos?: { y: number; tags: string[] } };
+  const player = (id: string, more: Partial<Player> = {}): Player => ({ id, x: 0, z: 0, name: `p${id}`, ...more });
+  const overJson = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
+  /** diff with `partial`, then apply what JSON keeps of it: the result must be `next`. */
+  const change = (prev: Player[], next: Player[]) => {
+    const patch = diffList<Player>(prev, next, "id", undefined, true);
+    if (patch) expect(applyPatch(overJson(prev), overJson(patch))).toEqual(overJson(next));
+    return patch;
+  };
+
+  it("sends only the properties that changed", () => {
+    const prev = [player("a"), player("b"), player("c")];
+    expect(change(prev, [player("a"), player("b", { x: 12 }), player("c")])).toEqual({
+      key: "id",
+      changed: [["b", { x: 12 }]],
+    });
+  });
+
+  it("still patches when every row changed a little", () => {
+    const prev = [player("a"), player("b")];
+    const next = [player("a", { x: 1 }), player("b", { x: 2 })];
+    expect(change(prev, next)).toEqual({ key: "id", changed: [["a", { x: 1 }], ["b", { x: 2 }]] });
+    expect(diffList(prev, next, "id")).toBeUndefined(); // whole rows: as much as the list
+  });
+
+  it("sends a row whole when nearly all of it changed, and the list when all rows did", () => {
+    const prev = [player("a"), player("b")];
+    const b = player("b", { x: 1, z: 1, name: "new" });
+    expect(change(prev, [player("a"), b])).toEqual({ key: "id", updated: [b] });
+    expect(change(prev, [player("a", { x: 1, z: 1, name: "new" }), b])).toBeUndefined();
+  });
+
+  it("deletes properties, also those set to undefined", () => {
+    const prev = [player("a", { target: "b", pos: { y: 1, tags: [] } }), player("b")];
+    expect(change(prev, [player("a", { target: undefined }), player("b")])).toEqual({
+      key: "id",
+      changed: [["a", {}, ["target", "pos"]]],
+    });
+    // absent and undefined are the same in JSON: nothing to send
+    expect(change([player("a")], [player("a", { target: undefined })])).toEqual({ key: "id" });
+  });
+
+  it("sends a nested value whole", () => {
+    const prev = [player("a", { pos: { y: 1, tags: ["t"] } }), player("b")];
+    expect(change(prev, [player("a", { pos: { y: 2, tags: ["t"] } }), player("b")])).toEqual({
+      key: "id",
+      changed: [["a", { pos: { y: 2, tags: ["t"] } }]],
+    });
+  });
+
+  it("combines with rows removed, added and moved", () => {
+    const prev = ["a", "b", "c", "d"].map((id) => player(id));
+    expect(change(prev, [player("d", { x: 5 }), player("e"), player("a")])).toEqual({
+      key: "id",
+      removed: ["b", "c"],
+      changed: [["d", { x: 5 }]],
+      added: [[1, player("e")]],
+      order: ["d", "e", "a"],
+    });
+  });
+
+  it("applying a change mutates nothing and keeps the other rows", () => {
+    const list = [player("a", { target: "b" }), player("b")];
+    const before = structuredClone(list);
+    const result = applyPatch(list, { key: "id", changed: [["a", { x: 1 }, ["target"]]] });
+    expect(list).toEqual(before);
+    expect(result[1]).toBe(list[1]);
+    expect(result[0]).toStrictEqual(player("a", { x: 1 }));
+  });
+
+  it("a `__proto__` property stays data", () => {
+    const evil = JSON.parse('{"id":"a","x":0,"z":0,"name":"n","__proto__":{"admin":true}}') as Player;
+    const patch = diffList<Player>([player("a", { name: "n" }), player("b")], [evil, player("b")], "id", undefined, true)!;
+    const [first] = applyPatch([player("a", { name: "n" }), player("b")], overJson(patch));
+    expect(Object.getPrototypeOf(first)).toBe(Object.prototype);
+    expect(JSON.stringify(first)).toBe(JSON.stringify(evil));
+  });
+
+  it("live: random changes, in place or not, keep the client equal to the server", async () => {
+    let seed = 11;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    let current = ["a", "b", "c", "d", "e"].map((id) => player(id));
+    const [list, setList] = createSignal<Player[]>(current);
+    const [version, setVersion] = createSignal(0);
+    const ctrl = new AbortController();
+    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id", partial: true });
+    let state: LiveState<Player[]> | undefined;
+    const pull = async () => {
+      const update = overJson((await gen.next()).value as LiveUpdate<Player[]>);
+      state = applyLiveUpdate(state, update);
+      expect(state).toEqual({ status: "ready", value: overJson(current), refreshing: false });
+      return update;
+    };
+    await pull();
+    const seen = new Set<string>();
+    for (let i = 1; i <= 300; i++) {
+      const at = random(current.length);
+      const kind = random(7);
+      const p = current[at]!;
+      if (kind === 0) p.x = i; // in place, same array
+      else if (kind === 1) current = current.map((q) => ({ ...q, x: q.x + 1, z: i })); // all move
+      else if (kind === 2) p.pos = { y: i, tags: [...(p.pos?.tags ?? []).slice(-2), `t${i}`] };
+      else if (kind === 3 && p.target) delete p.target;
+      else if (kind === 3) p.target = `t${i}`;
+      else if (kind === 4) current = [...current.slice(0, at), player(`n${i}`), ...current.slice(at)];
+      else if (kind === 5 && current.length > 3) current = current.filter((q) => q !== p);
+      else current = [...current.slice(1), { ...current[0]!, name: `m${i}` }];
+      setList(current);
+      setVersion(i);
+      flush();
+      const update = await pull();
+      if (update.status === "patch") Object.keys(update.patch).forEach((k) => seen.add(k));
+    }
+    for (const part of ["changed", "added", "removed", "order"]) expect(seen).toContain(part);
+    ctrl.abort();
+  });
+
+  it("live: an unchanged list sends nothing, a change is still found after it", async () => {
+    const [list, setList] = createSignal([player("a"), player("b")]);
+    const ctrl = new AbortController();
+    const c = client(live(list, { signal: ctrl.signal, key: "id", partial: true }));
+    await settle();
+    setList([player("a"), player("b")]);
+    await settle();
+    setList([player("a", { x: 1 }), player("b")]);
+    await settle();
+    ctrl.abort();
+    await c.done;
+    expect(c.updates.slice(1)).toEqual([
+      { status: "patch", patch: { key: "id", changed: [["a", { x: 1 }]] }, refreshing: false },
+    ]);
+  });
+
+  it("`partial` needs `key`", () => {
+    const list = () => [player("a")];
+    // @ts-expect-error without `key`, there is no patch
+    void live(list, { partial: true });
   });
 });

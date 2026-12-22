@@ -6,6 +6,7 @@ export type {
   LiveKeyOf,
   LivePatch,
   LiveRow,
+  LiveRowChange,
   LiveState,
   LiveUpdate,
 } from "./core/protocol.js";
