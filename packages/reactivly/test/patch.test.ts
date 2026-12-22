@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { createMemo, createProjection, createSignal } from "@solidjs/signals";
+import { createMemo, createProjection, createSignal, flush } from "@solidjs/signals";
 import { live, type LiveState, type LiveUpdate } from "../src/index.js";
-import { diffList } from "../src/core/patch.js";
+import { copy, diffList } from "../src/core/patch.js";
 import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -123,6 +123,30 @@ describe("diffList / applyPatch", () => {
       roundTrip(list, after);
       list = after;
     }
+  });
+});
+
+describe("copy", () => {
+  it("copies plain data deeply", () => {
+    const value = { a: [1, { b: null }], at: new Date(0), none: undefined, tags: new Map([["k", 1]]) };
+    const copied = copy(value);
+    expect(copied).toStrictEqual(value);
+    expect(copied.a).not.toBe(value.a);
+    expect(copied.a[1]).not.toBe(value.a[1]);
+    expect(copied.at).not.toBe(value.at);
+    expect(copied.tags).not.toBe(value.tags);
+  });
+
+  it("keeps a `__proto__` key as data", () => {
+    const value = JSON.parse('{"id":1,"__proto__":{"x":1}}') as object;
+    const copied = copy(value);
+    expect(Object.getPrototypeOf(copied)).toBe(Object.prototype);
+    expect(JSON.stringify(copied)).toBe(JSON.stringify(value));
+  });
+
+  it("throws on what has no copy", () => {
+    expect(() => copy({ fn: () => 1 })).toThrow();
+    expect(() => copy([Symbol("s")])).toThrow();
   });
 });
 
@@ -421,6 +445,73 @@ describe("live with key", () => {
       refreshing: false,
     });
     await gen.return();
+  });
+
+  it("a row whose copy was reused is still compared by content", async () => {
+    // Row 1 stays the same for two updates (its copy is reused, also after moving), then
+    // changes in place, nested data included.
+    const first: Row = { id: 1, name: "r1", tags: ["a"] };
+    const [list, setList] = createSignal<Row[]>([first, row(2), row(3)]);
+    const gen = live(list, { key: "id" });
+    let state: LiveState<Row[]> | undefined;
+    const next = async () => {
+      // Through JSON, as over the network: the client shares no object with the server.
+      const update = JSON.parse(JSON.stringify((await gen.next()).value)) as LiveUpdate<Row[]>;
+      state = applyLiveUpdate(state, update);
+      return update;
+    };
+    await next();
+    setList([first, row(2, "two"), row(3)]);
+    await settle();
+    await next();
+    setList([row(3), first, row(2, "2")]);
+    await settle();
+    await next();
+    first.tags!.push("b");
+    setList((prev) => [...prev]);
+    await settle();
+    expect(await next()).toEqual({
+      status: "patch",
+      patch: { key: "id", updated: [{ id: 1, name: "r1", tags: ["a", "b"] }] },
+      refreshing: false,
+    });
+    expect(state).toEqual({ status: "ready", value: list(), refreshing: false });
+    await gen.return();
+  });
+
+  it("random changes, in place or not, keep the client equal to the server", async () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    let current: Row[] = rows(1, 2, 3, 4, 5, 6).map((r) => ({ ...r, tags: ["t"] }));
+    let id = 6;
+    const [list, setList] = createSignal<Row[]>(current);
+    const [version, setVersion] = createSignal(0);
+    const ctrl = new AbortController();
+    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id" });
+    let state: LiveState<Row[]> | undefined;
+    const pull = async () => {
+      const update = JSON.parse(JSON.stringify((await gen.next()).value)) as LiveUpdate<Row[]>;
+      state = applyLiveUpdate(state, update);
+      expect(state).toEqual({ status: "ready", value: current, refreshing: false });
+      return update.status;
+    };
+    await pull();
+    const seen = new Set<string>();
+    for (let i = 1; i <= 200; i++) {
+      const at = random(current.length);
+      const kind = random(5);
+      if (kind === 0) current[at]!.tags!.push(`t${i}`); // in place, same array
+      else if (kind === 1) current = current.map((r, j) => (j === at ? { ...r, name: `n${i}` } : r));
+      else if (kind === 2) current = [...current.slice(0, at), { ...row(++id), tags: [] }, ...current.slice(at)];
+      else if (kind === 3 && current.length > 3) current = current.filter((_, j) => j !== at);
+      else current = [...current.slice(1), { ...current[0]!, name: `m${i}` }];
+      setList(current);
+      setVersion(i);
+      flush();
+      seen.add(await pull());
+    }
+    expect(seen).toContain("patch");
+    ctrl.abort();
   });
 
   it("a value with the same content is not sent again, list or not", async () => {

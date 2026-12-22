@@ -34,6 +34,27 @@ export function equal(a: unknown, b: unknown): boolean {
   return true;
 }
 
+/**
+ * A deep copy of plain data, several times faster than `structuredClone`, which copies the
+ * rest (class instances, maps...) and throws on what has no copy (functions, symbols).
+ */
+export function copy<T>(value: T): T;
+export function copy(value: unknown): unknown {
+  if (typeof value === "function" || typeof value === "symbol") return structuredClone(value);
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map((item) => copy(item));
+  if (!isPlain(value)) return structuredClone(value);
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(value)) {
+    const v = copy((value as Record<string, unknown>)[k]);
+    // Assigning `__proto__` (a key `JSON.parse` can create) would set the prototype.
+    if (k === "__proto__")
+      Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
+    else out[k] = v;
+  }
+  return out;
+}
+
 /** Keys of a list, in order; `undefined` if a row is not an object with a unique key. */
 function keysOf(list: readonly unknown[], key: string): LiveKey[] | undefined {
   const keys: LiveKey[] = [];
@@ -55,8 +76,16 @@ function keysOf(list: readonly unknown[], key: string): LiveKey[] | undefined {
  *
  * Rows are compared by content (a same reference is equal at once). `live` keeps a copy of
  * what it sent as `prev`, so a row mutated in place is still seen as changed.
+ *
+ * `same` receives, at the index of each unchanged row in `next`, the equal row of `prev`:
+ * the next copy reuses it instead of copying the row again.
  */
-export function diffList<Row>(prev: unknown, next: unknown, key: string): LivePatch<Row> | undefined {
+export function diffList<Row>(
+  prev: unknown,
+  next: unknown,
+  key: string,
+  same?: unknown[]
+): LivePatch<Row> | undefined {
   if (!Array.isArray(prev) || !Array.isArray(next)) return undefined;
   const prevKeys = keysOf(prev, key);
   const nextKeys = keysOf(next, key);
@@ -75,6 +104,7 @@ export function diffList<Row>(prev: unknown, next: unknown, key: string): LivePa
     kept.push(k);
     const old = before.get(k);
     if (old !== row && !equal(old, row)) updated.push(row);
+    else if (same) same[i] = old;
   });
   if (updated.length + added.length >= next.length) return undefined;
 
