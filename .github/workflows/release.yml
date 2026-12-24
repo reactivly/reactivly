@@ -1,10 +1,12 @@
 name: Release
 
-# On every push to main:
-# - pending changesets → changesets/action opens or updates the "Version Packages" pull request
+# On every push to main, the setup recommended by Changesets for trusted publishing
+# (https://changesets.dev/guide/automating):
+# - pending changesets → "version" opens or updates the "chore: version packages" pull request
 #   (version bump + CHANGELOG);
-# - no pending changeset and a version not on npm yet (the version PR was just merged) → checks,
-#   publish to npm, tag vX.Y.Z and GitHub release with the CHANGELOG section.
+# - no pending changeset and a version not on npm yet (that pull request was just merged) → "check"
+#   and "pack", then "publish": npm, tag and GitHub release with the CHANGELOG section;
+# - otherwise, nothing.
 #
 # Publishing uses npm trusted publishing (GitHub OIDC, no stored token): the trusted publisher of
 # @reactivly/core on npmjs.com points at this file, release.yml. Keep the file name.
@@ -15,61 +17,115 @@ on:
 
 concurrency: release
 
-permissions:
-  contents: write # release commit, tag, GitHub release
-  pull-requests: write # the "Version Packages" pull request
-  id-token: write # npm trusted publishing
+# Each job gets only what it needs: "publish" alone can publish, and it builds and tests nothing.
+permissions: {}
 
 jobs:
-  release:
+  select-mode:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.select-mode.outputs.mode }}
+      publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+      - id: select-mode
+        uses: changesets/action/select-mode@v2
 
-      - name: Open or update the version pull request
-        id: changesets
-        # No publish input: it only maintains the version pull request; publishing is below
-        # (changeset publish would not use npm trusted publishing).
-        uses: changesets/action@v2
+  version:
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # version commit
+      pull-requests: write # version pull request
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - uses: changesets/action/version@v2
         with:
           commit-message: "chore: version packages"
           pr-title: "chore: version packages"
 
-      - name: Is there a new version to publish?
-        id: version
-        if: steps.changesets.outputs.has-changesets == 'false'
-        run: node scripts/release-info.mjs >> "$GITHUB_OUTPUT"
-
-      - if: steps.version.outputs.publish == 'true'
-        run: pnpm lint
-      - if: steps.version.outputs.publish == 'true'
-        run: pnpm typecheck
+  check:
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
       # The MySQL tests use the runner's MySQL 8.4 (mysql-memory-server downloads one elsewhere).
-      - if: steps.version.outputs.publish == 'true'
-        run: pnpm test
-      # Builds the package and checks its published shape before publishing it.
-      - if: steps.version.outputs.publish == 'true'
-        run: pnpm check:package
+      - run: pnpm test
+      - run: pnpm check:package
 
-      # Trusted publishing needs npm 11.5.1 or later.
-      - if: steps.version.outputs.publish == 'true'
-        run: npm install -g npm@latest
-      - name: Publish to npm
-        if: steps.version.outputs.publish == 'true'
-        working-directory: packages/reactivly
-        run: npm publish --access public
+  pack:
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - id: pack
+        uses: changesets/action/pack@v2
+        with:
+          publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
 
-      - name: Tag and create the GitHub release
-        if: steps.version.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          node scripts/release-info.mjs --notes > "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+  publish:
+    needs: [check, pack]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tag, GitHub release
+      id-token: write # npm trusted publishing
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Only the Changesets CLI is used here: no dependency needs its install script.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: changesets/action/publish@v2
+        with:
+          pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
