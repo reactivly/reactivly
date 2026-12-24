@@ -1,7 +1,7 @@
 // Runs against a real MySQL: mysql-memory-server downloads it once (cached in the temp folder)
 // and starts a throwaway server.
 import net from "node:net";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
 import { createDB } from "mysql-memory-server";
@@ -96,6 +96,16 @@ function observe(listener: MysqlListener, table: Parameters<MysqlListener["table
       await sleep(50);
     },
   };
+}
+
+/** Runs a test on a simulated clock: `advance` moves it. For listeners that do not reach the server. */
+async function onFakeClock(test: (advance: (ms: number) => Promise<unknown>) => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  try {
+    await test((ms) => vi.advanceTimersByTimeAsync(ms));
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 /** The id of the binlog dump connection, once the stream is open. */
@@ -446,51 +456,59 @@ describe("createMysqlListener, triggers mode", () => {
     await reader.stop();
   });
 
-  it("readers that come and go do not add reads while the server is silent", async () => {
-    let reads = 0;
-    const listener = triggers({
-      heartbeat: { timeout: 500 },
-      query: () => {
-        reads++;
-        return new Promise(() => {});
-      },
-    });
-    const failed = (reader: ReturnType<typeof observe>) => () => reader.states.at(-1)?.status === "error";
-    const first = observe(listener, items);
-    await until(failed(first));
-    await first.stop();
-    const before = reads;
-    for (let i = 0; i < 4; i++) {
-      const reader = observe(listener, items);
-      await until(failed(reader));
-      await reader.stop();
-    }
-    expect(reads).toBe(before);
-  });
+  it("readers that come and go do not add reads while the server is silent", () =>
+    onFakeClock(async (advance) => {
+      let reads = 0;
+      const listener = triggers({
+        heartbeat: { timeout: 500 },
+        query: () => {
+          reads++;
+          return new Promise(() => {});
+        },
+      });
+      const status = (reader: ReturnType<typeof observe>) => reader.states.at(-1)?.status;
+      let reader = observe(listener, items);
+      await advance(560); // the first reads are given up on: a pause of 500 ms at least
+      expect(status(reader)).toBe("error");
+      const before = reads;
+      for (let i = 0; i < 4; i++) {
+        await Promise.all([reader.stop(), advance(50)]);
+        reader = observe(listener, items);
+        await advance(10);
+        expect(status(reader)).toBe("error");
+      }
+      expect(reads).toBe(before);
+      await advance(2000);
+      expect(reads).toBeGreaterThan(before); // the pause ends
+      await Promise.all([reader.stop(), advance(50)]);
+    }));
 
-  it("the lost read of a reader that left does not pause the others", async () => {
-    let reads = 0;
-    const listener = triggers({
-      heartbeat: { timeout: 300 },
-      query: async () => {
-        if (++reads === 1) await new Promise(() => {});
-        return [{ tbl: "items", version: 1 }];
-      },
-    });
-    const gone = observe(listener, items);
-    await until(() => reads === 1);
-    await gone.stop();
-    const reader = observe(listener, items);
-    await until(() => reads >= 3);
-    await sleep(350); // the first read is given up on
-    const before = reads;
-    const runs = reader.runs();
-    await sleep(200);
-    expect(reads).toBeGreaterThan(before);
-    expect(reader.runs()).toBe(runs);
-    expect(reader.states.some((s) => s.status === "error")).toBe(false);
-    await reader.stop();
-  });
+  it("the lost read of a reader that left does not disturb the others", () =>
+    onFakeClock(async (advance) => {
+      let reads = 0;
+      const listener = triggers({
+        heartbeat: { timeout: 300 },
+        query: async () => {
+          if (++reads === 1) await new Promise(() => {});
+          return [{ tbl: "items", version: 1 }];
+        },
+      });
+      const gone = observe(listener, items);
+      await advance(1);
+      expect(reads).toBe(1);
+      await Promise.all([gone.stop(), advance(50)]);
+      const reader = observe(listener, items);
+      await advance(200);
+      expect(reader.states.at(-1)?.status).toBe("ready");
+      const runs = reader.runs();
+      await advance(60); // the first read is given up on, 300 ms after it began
+      const before = reads;
+      await advance(200);
+      expect(reads - before).toBeGreaterThanOrEqual(3); // one per 50 ms: no pause
+      expect(reader.runs()).toBe(runs);
+      expect(reader.states.some((s) => s.status === "error")).toBe(false);
+      await Promise.all([reader.stop(), advance(50)]);
+    }));
 
   it("the query of the README gives up dead connections, and recovers", async () => {
     const network = await relay();
