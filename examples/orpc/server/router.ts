@@ -16,34 +16,24 @@ const base = os.$context<{ session: Session }>();
 
 export const router = {
   // Global state
-  counter: base.handler(async function* ({ signal }) {
-    yield* live(counter, { signal });
-  }),
+  counter: base.handler(live(counter)),
   increment: base
     .input(z.object({ by: z.number().int() }))
     .handler(({ input }) => void setCounter((n) => n + input.by)),
 
   // External sources
-  file: base.handler(async function* ({ signal }) {
-    yield* live(fileContent, { signal });
-  }),
-  itemCount: base.handler(async function* ({ signal }) {
-    yield* live(itemCount, { signal });
-  }),
+  file: base.handler(live(fileContent)),
+  itemCount: base.handler(live(itemCount)),
 
   // Session state
-  user: base.handler(async function* ({ context, signal }) {
-    yield* live(context.session.user, { signal });
-  }),
+  user: base.handler(live(({ context }) => context.session.user)),
   login: base
     .input(z.object({ name: z.string().min(2).max(20) }))
     .handler(({ context, input }) => void context.session.setUser(input.name)),
   logout: base.handler(({ context }) => void context.session.setUser(null)),
 
-  // Session state × database. With `key`, the list is sent whole once, then as patches.
-  posts: base.handler(async function* ({ context, signal }) {
-    yield* live(context.session.posts, { signal, key: "id" });
-  }),
+  // Session state × database. With `patch`, the list is sent whole once, then as patches.
+  posts: base.handler(live(({ context }) => context.session.posts, { patch: "id" })),
   setMinLength: base
     .input(z.object({ value: z.number().int().min(0).max(20) }))
     .handler(({ context, input }) => void context.session.setMinLength(input.value)),

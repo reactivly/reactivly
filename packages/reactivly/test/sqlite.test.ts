@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { live, type LiveState } from "../src/index.js";
+import { liveStream, type LiveState } from "../src/index.js";
 import { changesTriggerSql, createSqliteListener, type SqliteListenerMode } from "../src/sqlite/index.js";
 
 const items = sqliteTable("items", { id: integer("id").primaryKey(), name: text("name") });
@@ -70,7 +70,7 @@ function observe(listener: ReturnType<typeof listen>["listener"], table: Paramet
   const ctrl = new AbortController();
   const states: LiveState<number>[] = [];
   const done = (async () => {
-    for await (const s of live(reader, { signal: ctrl.signal })) states.push(s);
+    for await (const s of liveStream(reader, { signal: ctrl.signal })) states.push(s);
   })();
   return {
     states,

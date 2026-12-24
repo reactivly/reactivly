@@ -1,7 +1,7 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createMemo, createProjection, createSignal, flush } from "@solidjs/signals";
-import { live, type LiveState, type LiveUpdate } from "../src/index.js";
-import { copy, diffList, equal } from "../src/core/patch.js";
+import { liveStream, type LivePatch, type LiveState, type LiveUpdate } from "../src/index.js";
+import { copy, diff, equal } from "../src/core/patch.js";
 import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -9,14 +9,17 @@ type Row = { id: number; name: string; tags?: string[]; at?: Date };
 const row = (id: number, name = `r${id}`): Row => ({ id, name });
 const rows = (...ids: number[]) => ids.map((id) => row(id));
 
+/** The patch between two lists of rows with an `id`, or `undefined` to send the list whole. */
+const diffRows = (prev: unknown, next: unknown, key = "id") => diff(prev, next, key).patch;
+
 /** diff, then apply: the result must be `next`. */
 function roundTrip(prev: Row[], next: Row[]) {
-  const patch = diffList<Row>(prev, next, "id");
+  const patch = diffRows(prev, next);
   if (patch) expect(applyPatch(prev, patch)).toEqual(next);
   return patch;
 }
 
-describe("diffList / applyPatch", () => {
+describe("diff / applyPatch, a list", () => {
   it("added rows carry their index in the new list", () => {
     const patch = roundTrip(rows(1, 2, 3), rows(0, 1, 2, 9, 3, 4));
     expect(patch).toEqual({
@@ -51,13 +54,19 @@ describe("diffList / applyPatch", () => {
       { id: 2, name: "b", tags: ["y", "w"], at },
       { id: 3, name: "c", tags: ["z"], at: new Date(1) },
     ];
-    expect(roundTrip(prev, next)).toEqual({ key: "id", updated: [next[1], next[2]] });
+    expect(roundTrip(prev, next)).toEqual({
+      key: "id",
+      in: [
+        [2, { set: { tags: ["y", "w"] } }],
+        [3, { set: { at: new Date(1) } }],
+      ],
+    });
   });
 
   it("an unchanged list gives an empty patch", () => {
     const list = rows(1, 2);
-    expect(roundTrip(list, list)).toEqual({ key: "id" });
-    expect(roundTrip(list, rows(1, 2))).toEqual({ key: "id" });
+    expect(roundTrip(list, list)).toEqual({});
+    expect(roundTrip(list, rows(1, 2))).toEqual({});
   });
 
   it("reordering sends the order of the keys", () => {
@@ -71,25 +80,26 @@ describe("diffList / applyPatch", () => {
   });
 
   it("removals and insertions alone are not a reordering", () => {
-    expect(roundTrip(rows(1, 2, 3, 4), rows(5, 1, 3, 6, 4))?.order).toBeUndefined();
+    expect(roundTrip(rows(1, 2, 3, 4), rows(5, 1, 3, 6, 4))).not.toHaveProperty("order");
   });
 
   it("falls back to the full value when a patch is not worth it or not possible", () => {
-    expect(diffList(rows(1, 2), rows(3, 4), "id")).toBeUndefined(); // every row is new
-    expect(diffList(rows(1, 2), [row(1, "a"), row(2, "b")], "id")).toBeUndefined(); // every row changed
-    expect(diffList(rows(1, 2), [], "id")).toBeUndefined(); // [] is smaller
-    expect(diffList(undefined, rows(1, 2), "id")).toBeUndefined(); // no list yet
-    expect(diffList({ id: 1 }, { id: 1 }, "id")).toBeUndefined(); // not a list
-    expect(diffList(rows(1, 2), [row(1), row(1)], "id")).toBeUndefined(); // duplicate key
-    expect(diffList(rows(1, 2), [row(1), { name: "x" }], "id")).toBeUndefined(); // no key
-    expect(diffList(rows(1, 2), [row(1), 2], "id")).toBeUndefined(); // not a row
-    expect(diffList([{ id: {} }, row(2)], [{ id: {} }, row(2)], "id")).toBeUndefined(); // key not a string or number
+    expect(diffRows(rows(1, 2), rows(3, 4))).toBeUndefined(); // every row is new
+    expect(diffRows(rows(1, 2), [row(1, "a"), row(2, "b")])).toBeUndefined(); // every row changed
+    expect(diffRows(rows(1, 2), [])).toBeUndefined(); // [] is smaller
+    expect(diffRows(undefined, rows(1, 2))).toBeUndefined(); // no list yet
+    expect(diffRows({ id: 1 }, rows(1, 2))).toBeUndefined(); // not a list
+    expect(diffRows(rows(1, 2), [row(1), row(1)])).toBeUndefined(); // duplicate key
+    expect(diffRows(rows(1, 2), [row(1), { name: "x" }])).toBeUndefined(); // no key
+    expect(diffRows(rows(1, 2), [row(1), 2])).toBeUndefined(); // not a row
+    expect(diffRows([{ id: {} }, row(2)], [{ id: {} }, row(2, "b")])).toBeUndefined(); // key not a string or number
+    expect(diffRows(rows(1, 2, 3, 4), rows(1))).toBeUndefined(); // the keys removed are more than what is left
   });
 
   it("string keys", () => {
-    const prev = [{ slug: "a" }, { slug: "b" }, { slug: "c" }];
-    const next = [{ slug: "c" }, { slug: "a" }, { slug: "b" }];
-    const patch = diffList<{ slug: string }>(prev, next, "slug");
+    const prev = ["a", "b", "c"].map((slug) => ({ slug, n: 1 }));
+    const next = ["c", "a", "b"].map((slug) => ({ slug, n: 1 }));
+    const patch = diffRows(prev, next, "slug");
     expect(patch).toEqual({ key: "slug", order: ["c", "a", "b"] });
     expect(applyPatch(prev, patch!)).toEqual(next);
   });
@@ -189,7 +199,7 @@ describe("copy", () => {
     expect(equal(deep(1), deep(2))).toBe(false);
   });
 
-  it.each([false, true])("compares rows with a cycle (partial: %s)", (partial) => {
+  it("compares rows with a cycle", () => {
     const cyclic = (name: string) => {
       const item: Record<string, unknown> = { id: 1, a: 1, b: 2, c: 3 };
       item.self = item;
@@ -198,18 +208,18 @@ describe("copy", () => {
     };
     const other = { id: 2, a: 1, b: 2, c: 3 };
     const base = copy([cyclic("x"), other]);
-    expect(diffList(base, [cyclic("x"), other], "id", [], partial)).toEqual({ key: "id" });
-    const patch = diffList<{ id: number }>(base, [cyclic("y"), other], "id", [], partial)!;
-    expect(patch.updated ?? patch.changed).toHaveLength(1);
+    expect(diffRows(base, [cyclic("x"), other])).toEqual({});
+    const next = diff(base, [cyclic("y"), other], "id");
+    expect((next.base as { name: string; self: { name: string } }[])[0]).toMatchObject({ name: "y", self: { name: "y" } });
   });
 
-  it("partial: sends an own property equal to the one the old row inherits", () => {
+  it("sends an own property equal to the one the old row inherits", () => {
     const base = { id: 1, a: 1, b: 2, c: 3, d: 4 };
     const next = { id: 1, b: 2, c: 3, d: 4 };
     Object.defineProperty(next, "__proto__", { value: Object.prototype, enumerable: true });
     const other = { id: 2, a: 1, b: 2, c: 3, d: 4 };
-    const { changed } = diffList<typeof next>([base, other], [next, other], "id", [], true)!;
-    const [, set, unset] = changed![0]!;
+    const patch = diffRows([base, other], [next, other]) as { in: [number, { set: object; unset: string[] }][] };
+    const { set, unset } = patch.in[0]![1];
     expect(Object.keys(set)).toEqual(["__proto__"]);
     expect(unset).toEqual(["a"]);
   });
@@ -233,10 +243,10 @@ describe("applyLiveUpdate", () => {
     expect(state).toEqual({ status: "ready", value: rows(2, 3), refreshing: false });
   });
 
-  it("a patch without a list is a protocol error", () => {
+  it("a patch without a value is a protocol error", () => {
     expect(() =>
-      applyLiveUpdate<Row[]>({ status: "loading" }, { status: "patch", patch: { key: "id" }, refreshing: false })
-    ).toThrow(/without a list/);
+      applyLiveUpdate<Row[]>({ status: "loading" }, { status: "patch", patch: {}, refreshing: false })
+    ).toThrow(/without a value/);
   });
 
   it("liveStates turns a stream of updates into states", async () => {
@@ -263,7 +273,7 @@ function client<T>(gen: AsyncGenerator<LiveUpdate<T>>) {
   return { updates, state: () => state, done };
 }
 
-describe("live with key", () => {
+describe("live with a list", () => {
   it("a keyed projection: the whole list first, then patches", async () => {
     const [source, setSource] = createSignal<Row[]>(rows(1, 2, 3));
     const posts = createProjection<Row[]>(
@@ -276,7 +286,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => posts, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => posts, { signal: ctrl.signal, patch: "id" }));
     await settle(10);
     setSource([row(1), row(2, "two"), row(3), row(4)]);
     await settle(10);
@@ -311,14 +321,14 @@ describe("live with key", () => {
       [],
       { key: "id" }
     );
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, patch: "id" }));
     await settle(20);
     setId(2);
     await settle(20);
     ctrl.abort();
     await c.done;
     expect(c.updates.slice(2)).toEqual([
-      { status: "patch", patch: { key: "id" }, refreshing: true },
+      { status: "patch", patch: {}, refreshing: true },
       { status: "patch", patch: { key: "id", removed: [11], added: [[2, row(12)]] }, refreshing: false },
     ]);
   });
@@ -335,15 +345,15 @@ describe("live with key", () => {
       [],
       { key: "id" }
     );
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, patch: "id" }));
     await settle(20);
     setVersion(2);
     await settle(20);
     ctrl.abort();
     await c.done;
     expect(c.updates.slice(2)).toEqual([
-      { status: "patch", patch: { key: "id" }, refreshing: true },
-      { status: "patch", patch: { key: "id" }, refreshing: false },
+      { status: "patch", patch: {}, refreshing: true },
+      { status: "patch", patch: {}, refreshing: false },
     ]);
     expect(c.state()).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
   });
@@ -361,7 +371,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, patch: "id" }));
     await settle(20);
     setN(2);
     await settle(20);
@@ -369,7 +379,7 @@ describe("live with key", () => {
     await settle(20);
     ctrl.abort();
     await c.done;
-    expect(c.updates.at(-1)).toEqual({ status: "patch", patch: { key: "id" }, refreshing: false });
+    expect(c.updates.at(-1)).toEqual({ status: "patch", patch: {}, refreshing: false });
     expect(c.state()).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
   });
 
@@ -379,7 +389,7 @@ describe("live with key", () => {
     const me = 1;
     const others = createMemo(() => players().filter((p) => p.id !== me));
     const ctrl = new AbortController();
-    const c = client(live(others, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(others, { signal: ctrl.signal, patch: "id" }));
     await settle();
     setPlayers((prev) => prev.map((p) => (p.id === me ? row(me, "moved") : p))); // new array, same view
     await settle();
@@ -400,7 +410,7 @@ describe("live with key", () => {
 
   it("a slow consumer gets patches from what it has, not from skipped states", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3, 4));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { patch: "id" });
     let state: LiveState<Row[]> | undefined;
     const next = async () => (state = applyLiveUpdate(state, (await gen.next()).value as LiveUpdate<Row[]>));
     await next();
@@ -426,7 +436,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, patch: "id" }));
     await settle(20);
     setN(2);
     await settle(20);
@@ -446,7 +456,7 @@ describe("live with key", () => {
   it("values that are not keyed lists are sent whole", async () => {
     const [value, setValue] = createSignal<Row[] | null>(null);
     const ctrl = new AbortController();
-    const c = client(live(value, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(value, { signal: ctrl.signal, patch: "id" }));
     await settle();
     setValue(rows(1, 2));
     await settle();
@@ -462,20 +472,20 @@ describe("live with key", () => {
 
   it("every new subscriber starts from the whole list", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2));
-    const a = live(list, { key: "id" });
+    const a = liveStream(list, { patch: "id" });
     await a.next();
     setList(rows(1, 2, 3));
     await settle();
     expect((await a.next()).value?.status).toBe("patch");
-    const b = live(list, { key: "id" });
+    const b = liveStream(list, { patch: "id" });
     expect((await b.next()).value).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
     await a.return();
     await b.return();
   });
 
-  it("live without key is unchanged", async () => {
+  it("live without `patch` is unchanged", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2));
-    const gen = live(list);
+    const gen = liveStream(list);
     await gen.next();
     setList(rows(1, 2, 3));
     await settle();
@@ -485,7 +495,7 @@ describe("live with key", () => {
 
   it("a row mutated in place is still sent as updated", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { patch: "id" });
     let state: LiveState<Row[]> | undefined;
     // Through JSON, as a transport sends it: the client never shares the server's objects.
     const wire = (u: unknown) => JSON.parse(JSON.stringify(u)) as LiveUpdate<Row[]>;
@@ -504,7 +514,7 @@ describe("live with key", () => {
   it("a row mutated in place is sent even when the array is the same one", async () => {
     const list = rows(1, 2, 3);
     const [version, setVersion] = createSignal(0);
-    const gen = live(() => (version(), list), { key: "id" });
+    const gen = liveStream(() => (version(), list), { patch: "id" });
     await gen.next();
     list[0]!.name = "new"; // same array, same row object
     setVersion(1);
@@ -522,7 +532,7 @@ describe("live with key", () => {
     // changes in place, nested data included.
     const first: Row = { id: 1, name: "r1", tags: ["a"] };
     const [list, setList] = createSignal<Row[]>([first, row(2), row(3)]);
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { patch: "id" });
     let state: LiveState<Row[]> | undefined;
     const next = async () => {
       // Through JSON, as over the network: the client shares no object with the server.
@@ -542,7 +552,7 @@ describe("live with key", () => {
     await settle();
     expect(await next()).toEqual({
       status: "patch",
-      patch: { key: "id", updated: [{ id: 1, name: "r1", tags: ["a", "b"] }] },
+      patch: { key: "id", in: [[1, { set: { tags: ["a", "b"] } }]] },
       refreshing: false,
     });
     expect(state).toEqual({ status: "ready", value: list(), refreshing: false });
@@ -557,7 +567,7 @@ describe("live with key", () => {
     const [list, setList] = createSignal<Row[]>(current);
     const [version, setVersion] = createSignal(0);
     const ctrl = new AbortController();
-    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id" });
+    const gen = liveStream(() => (version(), list()), { signal: ctrl.signal, patch: "id" });
     let state: LiveState<Row[]> | undefined;
     const pull = async () => {
       const update = JSON.parse(JSON.stringify((await gen.next()).value)) as LiveUpdate<Row[]>;
@@ -588,7 +598,7 @@ describe("live with key", () => {
     for (const value of [rows(1, 2), [row(1), row(1)], [], null] as (Row[] | null)[]) {
       const [version, setVersion] = createSignal(0);
       const ctrl = new AbortController();
-      const c = client(live(() => (version(), value), { signal: ctrl.signal, key: "id" }));
+      const c = client(liveStream(() => (version(), value), { signal: ctrl.signal, patch: "id" }));
       await settle();
       setVersion(1);
       await settle();
@@ -601,7 +611,7 @@ describe("live with key", () => {
   it("rows without a prototype (node:sqlite) are patched", async () => {
     const bare = (r: Row): Row => Object.assign(Object.create(null) as Row, r);
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3).map(bare));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { patch: "id" });
     await gen.next();
     setList([row(1), row(2, "two"), row(3)].map(bare));
     await settle();
@@ -616,151 +626,411 @@ describe("live with key", () => {
 
   it("options with a widened key are a type error, not a whole-state stream", () => {
     const [list] = createSignal<Row[]>(rows(1));
-    const options = { signal: new AbortController().signal, key: "id" as string };
+    const options = { signal: new AbortController().signal, patch: "id" as string };
     // @ts-expect-error a `string` key is neither a key of Row nor absent
-    void live(list, options);
-    expectTypeOf(live(list, { key: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
-    expectTypeOf(live(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
+    void liveStream(list, options);
+    expectTypeOf(liveStream(list, { patch: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
+    expectTypeOf(liveStream(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
   });
 });
 
-describe("partial rows", () => {
-  type Player = { id: string; x: number; z: number; name: string; target?: string; pos?: { y: number; tags: string[] } };
-  const player = (id: string, more: Partial<Player> = {}): Player => ({ id, x: 0, z: 0, name: `p${id}`, ...more });
+describe("nested patches", () => {
   const overJson = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
-  /** diff with `partial`, then apply what JSON keeps of it: the result must be `next`. */
-  const change = (prev: Player[], next: Player[]) => {
-    const patch = diffList<Player>(prev, next, "id", undefined, true);
+  /** diff, then apply what JSON keeps of it: the client must have `next`, and so must the base. */
+  const change = <T>(prev: T, next: T, keys: unknown = true) => {
+    const before = copy(prev);
+    const { patch, base } = diff(before, next, keys);
+    expect(before).toStrictEqual(prev); // the base in use is never changed
+    expect(overJson(base)).toEqual(overJson(next));
     if (patch) expect(applyPatch(overJson(prev), overJson(patch))).toEqual(overJson(next));
     return patch;
   };
+  const player = (id: string, more: object = {}) => ({ id, x: 0, z: 0, name: `p${id}`, ...more });
+  const room = () => ({
+    name: "Main",
+    owner: { id: "u1", profile: { city: "Paris", status: { online: true, since: "10:00" } } },
+    messages: ["m1", "m2", "m3"].map((id) => ({
+      id,
+      text: `text ${id}`,
+      author: { name: "Ann", online: true },
+      reactions: [
+        { userId: "u1", emoji: "a", at: 1 },
+        { userId: "u2", emoji: "b", at: 2 },
+      ],
+    })),
+    cart: [
+      { line: 1, id: "shirt", size: "S" },
+      { line: 2, id: "shirt", size: "M" },
+      { line: 3, id: "shirt", size: "L" },
+    ],
+  });
 
-  it("sends only the properties that changed", () => {
+  it("sends only the properties that changed in a row, or the row when nearly all did", () => {
     const prev = [player("a"), player("b"), player("c")];
-    expect(change(prev, [player("a"), player("b", { x: 12 }), player("c")])).toEqual({
+    expect(change(prev, [player("a"), player("b", { x: 12 }), player("c")], "id")).toEqual({
       key: "id",
-      changed: [["b", { x: 12 }]],
+      in: [["b", { set: { x: 12 } }]],
     });
-  });
-
-  it("still patches when every row changed a little", () => {
-    const prev = [player("a"), player("b")];
-    const next = [player("a", { x: 1 }), player("b", { x: 2 })];
-    expect(change(prev, next)).toEqual({ key: "id", changed: [["a", { x: 1 }], ["b", { x: 2 }]] });
-    expect(diffList(prev, next, "id")).toBeUndefined(); // whole rows: as much as the list
-  });
-
-  it("sends a row whole when nearly all of it changed, and the list when all rows did", () => {
-    const prev = [player("a"), player("b")];
     const b = player("b", { x: 1, z: 1, name: "new" });
-    expect(change(prev, [player("a"), b])).toEqual({ key: "id", updated: [b] });
-    expect(change(prev, [player("a", { x: 1, z: 1, name: "new" }), b])).toBeUndefined();
-  });
-
-  it("deletes properties, also those set to undefined", () => {
-    const prev = [player("a", { target: "b", pos: { y: 1, tags: [] } }), player("b")];
-    expect(change(prev, [player("a", { target: undefined }), player("b")])).toEqual({
-      key: "id",
-      changed: [["a", {}, ["target", "pos"]]],
-    });
-    // absent and undefined are the same in JSON: nothing to send
-    expect(change([player("a")], [player("a", { target: undefined })])).toEqual({ key: "id" });
-  });
-
-  it("sends a nested value whole", () => {
-    const prev = [player("a", { pos: { y: 1, tags: ["t"] } }), player("b")];
-    expect(change(prev, [player("a", { pos: { y: 2, tags: ["t"] } }), player("b")])).toEqual({
-      key: "id",
-      changed: [["a", { pos: { y: 2, tags: ["t"] } }]],
-    });
+    expect(change(prev, [player("a"), b, player("c")], "id")).toEqual({ key: "id", updated: [b] });
+    // every row changed a little: still a patch
+    expect(change(prev, prev.map((p) => ({ ...p, x: 1 })), "id")).toHaveProperty("in.length", 3);
+    expect(change(prev, prev.map((p) => ({ id: p.id, x: 1, z: 1, name: "new" })), "id")).toBeUndefined();
   });
 
   it("combines with rows removed, added and moved", () => {
     const prev = ["a", "b", "c", "d"].map((id) => player(id));
-    expect(change(prev, [player("d", { x: 5 }), player("e"), player("a")])).toEqual({
+    expect(change(prev, [player("d", { x: 5 }), player("e"), player("a")], "id")).toEqual({
       key: "id",
       removed: ["b", "c"],
-      changed: [["d", { x: 5 }]],
+      in: [["d", { set: { x: 5 } }]],
       added: [[1, player("e")]],
       order: ["d", "e", "a"],
     });
   });
 
-  it("applying a change mutates nothing and keeps the other rows", () => {
-    const list = [player("a", { target: "b" }), player("b")];
-    const before = structuredClone(list);
-    const result = applyPatch(list, { key: "id", changed: [["a", { x: 1 }, ["target"]]] });
-    expect(list).toEqual(before);
-    expect(result[1]).toBe(list[1]);
-    expect(result[0]).toStrictEqual(player("a", { x: 1 }));
+  it("follows objects at any depth, without a key", () => {
+    const next = room();
+    next.owner.profile.status.online = false;
+    const patch = { in: { owner: { in: { profile: { in: { status: { set: { online: false } } } } } } } };
+    expect(change(room(), next)).toEqual(patch);
+    expect(change(room(), next, { messages: "id" })).toEqual(patch); // a key adds, it restricts nothing
+  });
+
+  it("deletes properties, also those set to undefined", () => {
+    const prev = { a: 1, b: { c: 1, d: 2, e: 3 }, f: 4 };
+    expect(change(prev, { a: 1, b: { c: 1, d: undefined, e: 3 }, f: undefined } as unknown as typeof prev)).toEqual({
+      unset: ["f"],
+      in: { b: { unset: ["d"] } },
+    });
+    expect(change({ a: 1 } as object, { a: 1, b: undefined })).toEqual({});
+  });
+
+  it("an object becoming null, a list or a date, and back", () => {
+    for (const other of [null, 1, [1], new Date(0), "x"]) {
+      expect(change({ a: { b: 1 }, c: 1 } as object, { a: other, c: 1 })).toEqual({ set: { a: other } });
+      expect(change({ a: other, c: 1 } as object, { a: { b: 1 }, c: 1 })).toEqual({ set: { a: { b: 1 } } });
+    }
+  });
+
+  it("a dictionary: one entry changed, added, removed", () => {
+    const at = (x: number) => ({ x, y: 0 });
+    const five = { u1: at(1), u2: at(2), u3: at(3), u5: at(5), u6: at(6) };
+    expect(change(five as object, { ...five, u2: at(9), u3: undefined, u4: at(4) })).toEqual({
+      set: { u4: at(4) },
+      unset: ["u3"],
+      in: { u2: { set: { x: 9 } } },
+    });
+  });
+
+  it("follows the rows of a list in an object, each list by its own key", () => {
+    const next = room();
+    next.messages[1]!.author.online = false;
+    next.cart[2]!.size = "XL";
+    expect(change(room(), next, { messages: "id", cart: "line" })).toEqual({
+      in: {
+        messages: { key: "id", in: [["m2", { in: { author: { set: { online: false } } } }]] },
+        cart: { key: "line", in: [[3, { set: { size: "XL" } }]] },
+      },
+    });
+  });
+
+  it("a list without a key is sent whole, alone", () => {
+    const next = room();
+    next.messages[1]!.text = "edited";
+    expect(change(room(), next, true)).toEqual({ set: { messages: next.messages } });
+  });
+
+  it("a list in the rows of a list: whole, or by its key with `rows`", () => {
+    const next = room();
+    next.messages[0]!.reactions[1]!.emoji = "c";
+    expect(change(room(), next, { messages: "id" })).toEqual({
+      in: { messages: { key: "id", in: [["m1", { set: { reactions: next.messages[0]!.reactions } }]] } },
+    });
+    expect(change(room(), next, { messages: { key: "id", rows: { reactions: "userId" } } })).toEqual({
+      in: {
+        messages: {
+          key: "id",
+          in: [["m1", { in: { reactions: { key: "userId", in: [["u2", { set: { emoji: "c" } }]] } } }]],
+        },
+      },
+    });
+  });
+
+  it("a key that is not unique: the list is sent whole, with one warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const next = room();
+    next.cart[2]!.size = "XL";
+    for (let i = 0; i < 3; i++) expect(change(room(), next, { cart: "id" })).toEqual({ set: { cart: next.cart } });
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('the rows of the list "cart" have no unique "id"')]]);
+    warn.mockRestore();
+  });
+
+  it("a property named `key` is one like the others", () => {
+    const value = (n: number) => ({ key: [{ id: 1, n, a: 0, b: 0 }, { id: 2, n: 0, a: 0, b: 0 }], other: { key: "x", n } });
+    expect(change(value(0), value(1), { key: "id" })).toEqual({
+      in: { key: { key: "id", in: [[1, { set: { n: 1 } }]] }, other: { set: { n: 1 } } },
+    });
+  });
+
+  it("what did not change keeps its reference, on the client and in the base", () => {
+    const prev = room();
+    const next = room();
+    next.messages[1]!.author.online = false;
+    const { patch, base } = diff(prev, next, { messages: "id" });
+    for (const result of [applyPatch(prev, patch!), base as typeof prev]) {
+      expect(result).toEqual(next);
+      expect(result.owner).toBe(prev.owner);
+      expect(result.cart).toBe(prev.cart);
+      expect(result.messages[0]).toBe(prev.messages[0]);
+      expect(result.messages[1]!.reactions).toBe(prev.messages[1]!.reactions);
+      expect(result.messages[1]!.author).not.toBe(prev.messages[1]!.author);
+    }
+    expect(prev).toEqual(room());
+    expect(applyPatch(prev, {})).toBe(prev);
+    // the base shares nothing with the value given
+    next.messages[1]!.author.name = "changed in place";
+    expect((base as typeof prev).messages[1]!.author.name).toBe("Ann");
   });
 
   it("a `__proto__` property stays data", () => {
-    const evil = JSON.parse('{"id":"a","x":0,"z":0,"name":"n","__proto__":{"admin":true}}') as Player;
-    const patch = diffList<Player>([player("a", { name: "n" }), player("b")], [evil, player("b")], "id", undefined, true)!;
-    const [first] = applyPatch([player("a", { name: "n" }), player("b")], overJson(patch));
-    expect(Object.getPrototypeOf(first)).toBe(Object.prototype);
-    expect(JSON.stringify(first)).toBe(JSON.stringify(evil));
+    const parse = (text: string) => JSON.parse(text) as Record<string, unknown>;
+    const safe = '{"a":1,"b":2,"c":3,"d":4';
+    const cases = [
+      [`${safe}}`, `${safe},"__proto__":{"admin":true}}`],
+      [`${safe},"__proto__":{"x":1,"y":2}}`, `${safe},"__proto__":{"x":1,"y":3}}`],
+      [`${safe},"__proto__":{"x":1}}`, `${safe}}`],
+    ];
+    for (const [from, to] of cases) {
+      const { patch, base } = diff(parse(from!), parse(to!), true);
+      const result = applyPatch(parse(from!), JSON.parse(JSON.stringify(patch)) as LivePatch);
+      expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+      expect(JSON.stringify(result)).toBe(JSON.stringify(parse(to!)));
+      expect(JSON.stringify(base)).toBe(JSON.stringify(parse(to!)));
+    }
+    expect(({} as { admin?: boolean }).admin).toBeUndefined();
   });
 
-  it("live: random changes, in place or not, keep the client equal to the server", async () => {
+  it("cycles and shared objects", () => {
+    const tree = (name: string) => {
+      const parent: Record<string, unknown> = { name, a: 1, b: 2, c: 3 };
+      parent.children = [1, 2, 3].map((id) => ({ id, parent, more: { n: id } }));
+      return parent;
+    };
+    const base = copy(tree("x"));
+    expect(diff(base, tree("x"), { children: "id" })).toEqual({ patch: {}, base });
+    const changed = diff(base, tree("y"), { children: "id" });
+    expect((changed.base as { name: string }).name).toBe("y");
+    const { children } = changed.base as { children: { parent: { name: string } }[] };
+    expect(children.map((c) => c.parent.name)).toEqual(["y", "y", "y"]);
+
+    // 41 objects, but 2^41 paths.
+    const deep = (leaf: number) => {
+      let value: object = { leaf, other: 0 };
+      for (let i = 0; i < 40; i++) value = { left: value, right: value };
+      return value;
+    };
+    const first = copy(deep(1));
+    expect(diff(first, deep(1), true).patch).toEqual({});
+    expect(diff(first, deep(2), true).base).toBeDefined();
+  });
+
+  it("applying to something else is an error", () => {
+    expect(() => applyPatch([1], { set: { a: 1 } })).toThrow(/no object/);
+    expect(() => applyPatch({ a: 1 }, { key: "id" })).toThrow(/no list/);
+    expect(() => applyPatch({ a: 1 }, { in: { b: { set: { c: 1 } } } })).toThrow(/no object/);
+  });
+
+  it("random trees survive the round trip", () => {
     let seed = 11;
-    const random = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
-    let current = ["a", "b", "c", "d", "e"].map((id) => player(id));
-    const [list, setList] = createSignal<Player[]>(current);
+    // The high bits: the low ones of this generator repeat quickly.
+    const random = (n: number) => Math.floor(((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * n);
+    const names = ["p", "q", "r", "list"];
+    const leaf = () => [0, 1, "a", "b", null, true, new Date(0), new Date(1), undefined][random(9)];
+    const value = (depth: number): unknown => (depth > 0 && random(2) ? object(depth - 1) : leaf());
+    const list = (depth: number) =>
+      Array.from({ length: random(5) }, () => random(9))
+        .filter((id, i, ids) => ids.indexOf(id) === i || !random(4)) // a key found twice, sometimes
+        .map((id) => ({ id, ...object(depth - 1) }));
+    const object = (depth: number): Record<string, unknown> => {
+      const out: Record<string, unknown> = {};
+      for (const name of names) if (random(4)) out[name] = name === "list" && depth > 0 ? list(depth) : value(depth);
+      return out;
+    };
+    const mutate = (v: unknown, depth: number): unknown => {
+      if (!random(6)) return value(depth);
+      if (Array.isArray(v)) {
+        let rows = (v as { id: number }[]).map((r) => (random(3) ? { ...r } : { ...(mutate(r, 1) as object), id: r.id }));
+        if (!random(3)) rows = rows.slice(1);
+        if (!random(3)) rows.splice(random(rows.length + 1), 0, { id: random(20), ...object(1) });
+        if (!random(4)) rows.reverse();
+        return rows;
+      }
+      if (v === null || typeof v !== "object" || v instanceof Date) return v;
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "id" || random(3) ? x : mutate(x, depth - 1)]));
+    };
+    const rows = { key: "id", rows: { list: "id" } };
+    const keys = { p: { list: rows }, q: { list: "id" }, list: rows };
+    const seen = { patch: 0, whole: 0, same: 0 };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (let i = 0; i < 1500; i++) {
+      let current: unknown = object(3);
+      let base = copy(current);
+      let client = overJson(current);
+      for (let step = 0; step < 8; step++) {
+        current = { ...(mutate(current, 3) as object) };
+        const before = JSON.stringify(base);
+        const result = diff(base, current, keys);
+        expect(JSON.stringify(base)).toBe(before);
+        client = result.patch ? applyPatch(client, overJson(result.patch)) : overJson(current);
+        expect(client).toEqual(overJson(current));
+        base = result.base;
+        expect(overJson(base)).toEqual(client);
+        seen[!result.patch ? "whole" : Object.keys(result.patch).length ? "patch" : "same"]++;
+      }
+    }
+    warn.mockRestore();
+    for (const count of Object.values(seen)) expect(count, JSON.stringify(seen)).toBeGreaterThan(100);
+  });
+});
+
+describe("live with an object", () => {
+  it("random changes, in place or not, keep the client equal to the server", async () => {
+    let seed = 5;
+    // The high bits: the low ones of this generator repeat quickly.
+    const random = (n: number) => Math.floor(((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * n);
+    type Item = { id: number; text: string; likes: { user: number; n: number }[]; author: { on: boolean; n: number } };
+    const item = (id: number): Item => ({ id, text: `t${id}`, likes: [{ user: 1, n: 0 }], author: { on: true, n: 0 } });
+    let room = { name: "r", me: { read: 0, muted: false, more: "x" }, items: [1, 2, 3, 4, 5].map(item) };
+    const [source, setSource] = createSignal(room);
     const [version, setVersion] = createSignal(0);
     const ctrl = new AbortController();
-    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id", partial: true });
-    let state: LiveState<Player[]> | undefined;
+    const gen = liveStream(() => (version(), source()), {
+      signal: ctrl.signal,
+      patch: { items: { key: "id", rows: { likes: "user" } } },
+    });
+    let state: LiveState<typeof room> | undefined;
     const pull = async () => {
-      const update = overJson((await gen.next()).value as LiveUpdate<Player[]>);
+      const update = JSON.parse(JSON.stringify((await gen.next()).value)) as LiveUpdate<typeof room>;
       state = applyLiveUpdate(state, update);
-      expect(state).toEqual({ status: "ready", value: overJson(current), refreshing: false });
-      return update;
+      expect(state).toEqual({ status: "ready", value: room, refreshing: false });
+      return update.status;
     };
-    await pull();
-    const seen = new Set<string>();
+    expect(await pull()).toBe("ready");
+    let id = 5;
     for (let i = 1; i <= 300; i++) {
-      const at = random(current.length);
+      const at = random(room.items.length);
+      const row = room.items[at]!;
       const kind = random(7);
-      const p = current[at]!;
-      if (kind === 0) p.x = i; // in place, same array
-      else if (kind === 1) current = current.map((q) => ({ ...q, x: q.x + 1, z: i })); // all move
-      else if (kind === 2) p.pos = { y: i, tags: [...(p.pos?.tags ?? []).slice(-2), `t${i}`] };
-      else if (kind === 3 && p.target) delete p.target;
-      else if (kind === 3) p.target = `t${i}`;
-      else if (kind === 4) current = [...current.slice(0, at), player(`n${i}`), ...current.slice(at)];
-      else if (kind === 5 && current.length > 3) current = current.filter((q) => q !== p);
-      else current = [...current.slice(1), { ...current[0]!, name: `m${i}` }];
-      setList(current);
+      if (kind === 0) room.me.read = i; // in place, same object
+      else if (kind === 1) row.author.n = i;
+      else if (kind === 2) row.likes.push({ user: i + 1, n: i });
+      else if (kind === 3) room = { ...room, items: [...room.items.slice(1), item(++id)] };
+      else if (kind === 4) room = { ...structuredClone(room), name: `n${i}` };
+      else if (kind === 5) room = { ...room, items: [{ ...row, text: `e${i}` }, ...room.items.filter((r) => r !== row)] };
+      else row.likes[0]!.n = i;
+      setSource(room);
       setVersion(i);
       flush();
-      const update = await pull();
-      if (update.status === "patch") Object.keys(update.patch).forEach((k) => seen.add(k));
+      expect(await pull()).toBe("patch");
     }
-    for (const part of ["changed", "added", "removed", "order"]) expect(seen).toContain(part);
     ctrl.abort();
   });
 
-  it("live: an unchanged list sends nothing, a change is still found after it", async () => {
-    const [list, setList] = createSignal([player("a"), player("b")]);
+  it("the same content sends nothing, an empty patch ends a refresh", async () => {
+    const [version, setVersion] = createSignal(1);
+    const data = createMemo(async () => {
+      version();
+      await tick(5);
+      return { a: 1, b: { c: 2 } };
+    });
     const ctrl = new AbortController();
-    const c = client(live(list, { signal: ctrl.signal, key: "id", partial: true }));
-    await settle();
-    setList([player("a"), player("b")]);
-    await settle();
-    setList([player("a", { x: 1 }), player("b")]);
-    await settle();
+    const c = client(liveStream(data, { signal: ctrl.signal, patch: true }));
+    await settle(20);
+    setVersion(2);
+    await settle(20);
     ctrl.abort();
     await c.done;
     expect(c.updates.slice(1)).toEqual([
-      { status: "patch", patch: { key: "id", changed: [["a", { x: 1 }]] }, refreshing: false },
+      { status: "ready", value: { a: 1, b: { c: 2 } }, refreshing: false },
+      { status: "patch", patch: {}, refreshing: true },
+      { status: "patch", patch: {}, refreshing: false },
     ]);
   });
 
-  it("`partial` needs `key`", () => {
-    const list = () => [player("a")];
-    // @ts-expect-error without `key`, there is no patch
-    void live(list, { partial: true });
+  it("a value that cannot be copied is sent whole, then patches start again", async () => {
+    const fn = () => 1;
+    const [value, setValue] = createSignal<object>({ a: 1, b: 2, c: 3 });
+    const gen = liveStream(value, { patch: true });
+    const status = async (next?: object) => {
+      if (next) setValue(next);
+      flush();
+      return (await gen.next()).value?.status;
+    };
+    expect(await status()).toBe("ready");
+    expect(await status({ a: 1, b: 2, c: fn })).toBe("ready");
+    expect(await status({ a: 1, b: 2, c: 4 })).toBe("ready");
+    expect(await status({ a: 1, b: 2, c: 5 })).toBe("patch");
+    await gen.return();
+  });
+});
+
+describe("types of `patch`", () => {
+  type Room = {
+    name: string;
+    tags: string[];
+    at: Date;
+    owner: { id: string; devices: { deviceId: string; battery: number }[] };
+    messages: { id: string; text: string; read: boolean; reactions: { userId: string; emoji: string }[] }[];
+    cart?: { line: number; id: string }[] | null;
+  };
+  type Comment = { id: string; replies: Comment[] };
+  const room = (): Room => null!;
+  const ok = (...calls: (() => unknown)[]) => expect(calls).not.toHaveLength(0); // for the types: not called
+
+  it("follows the shape of the value", () => {
+    ok(
+      () => liveStream(room, { patch: true }),
+      () => liveStream(room, { patch: { messages: "id", cart: "line" } }),
+      () => liveStream(room, { patch: { owner: { devices: "deviceId" } } }),
+      () => liveStream(room, { patch: { messages: { key: "id", rows: { reactions: "userId" } } } }),
+      () => liveStream((): Room["messages"] | null => null!, { patch: "id" }),
+      () => liveStream((): Comment[] => null!, { patch: { key: "id", rows: { replies: { key: "id", rows: { replies: "id" } } } } }),
+      () => liveStream((): Record<string, { x: number }> => null!, { patch: true }),
+      () => liveStream(() => JSON.parse("null"), { patch: { anything: "id" } })
+    );
+  });
+
+  it("refuses the rest", () => {
+    ok(
+      // @ts-expect-error not a property of the rows
+      () => liveStream(room, { patch: { messages: "idd" } }),
+      // @ts-expect-error not a list of the value
+      () => liveStream(room, { patch: { mesages: "id" } }),
+      // @ts-expect-error a boolean identifies nothing
+      () => liveStream(room, { patch: { messages: "read" } }),
+      // @ts-expect-error the key of another list
+      () => liveStream(room, { patch: { cart: "userId" } }),
+      // @ts-expect-error a text
+      () => liveStream(room, { patch: { name: "id" } }),
+      // @ts-expect-error a list of texts
+      () => liveStream(room, { patch: { tags: "length" } }),
+      // @ts-expect-error not a property of the inner rows
+      () => liveStream(room, { patch: { messages: { key: "id", rows: { reactions: "id" } } } }),
+      // @ts-expect-error a list needs the key of its rows
+      () => liveStream((): Room["messages"] => null!, { patch: true }),
+      // @ts-expect-error a widened key is neither a key nor absent
+      () => liveStream(room, { patch: { messages: "id" as string } }),
+      // @ts-expect-error a boolean could mean either type of result
+      () => liveStream(room, { patch: true as boolean })
+    );
+  });
+
+  it("changes what is sent", () => {
+    ok(() => {
+      expectTypeOf(liveStream(room, { patch: true })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Room>, void, undefined>>();
+      expectTypeOf(liveStream(room, { patch: false })).toEqualTypeOf<AsyncGenerator<LiveState<Room>, void, undefined>>();
+      expectTypeOf(liveStream(room)).toEqualTypeOf<AsyncGenerator<LiveState<Room>, void, undefined>>();
+    });
   });
 });

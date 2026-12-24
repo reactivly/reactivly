@@ -1,7 +1,7 @@
 // `@reactivly/core/testing`: tests of live queries without a database, on any test runner.
 import type { Accessor } from "@solidjs/signals";
 import { applyLiveUpdate } from "../client/index.js";
-import { live, type LiveState, type LiveUpdate } from "../index.js";
+import { liveStream, type LiveState, type LiveUpdate } from "../index.js";
 import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
 
 /** A column and a value, as given to `listener.table(table, { by, value })`. */
@@ -127,7 +127,7 @@ export function watchLive<T>(
   const { timeout: longest = 1000 } = options;
   const ctrl = new AbortController();
   const stream: AsyncIterable<LiveUpdate<T>> =
-    typeof source === "function" ? live(source, { signal: ctrl.signal }) : source;
+    typeof source === "function" ? liveStream(source, { signal: ctrl.signal }) : source;
   const iterator = stream[Symbol.asyncIterator]();
   const states: LiveState<T>[] = [];
   let taken = 0;

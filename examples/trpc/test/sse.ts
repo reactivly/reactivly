@@ -5,7 +5,7 @@ import { initTRPC } from "@trpc/server";
 import { createHTTPServer } from "@trpc/server/adapters/standalone";
 import { createMemo, createSignal, onCleanup } from "@solidjs/signals";
 import { EventSource } from "eventsource";
-import { live } from "@reactivly/core";
+import { liveStream } from "@reactivly/core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const [tick, setTick] = createSignal(0);
@@ -17,7 +17,7 @@ const t = initTRPC.create();
 const router = t.router({
   stream: t.procedure.subscription(async function* ({ signal }) {
     signal?.addEventListener("abort", () => aborted++);
-    yield* live(tracked, { signal });
+    yield* liveStream(tracked, { signal });
   }),
 });
 const server = createHTTPServer({ router });

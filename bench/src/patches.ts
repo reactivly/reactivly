@@ -1,4 +1,4 @@
-// Payload of `live(fn, { key })` against whole values, on a realistic list. No database: a
+// Payload of `live(fn, { patch })` against whole values, on a realistic list. No database: a
 // signal holds the rows, read either through a keyed projection (unchanged rows keep their
 // reference) or directly as fresh objects each time (what a query returns).
 //
@@ -7,7 +7,7 @@
 // For each kind of change, the bytes sent (JSON, as tRPC and oRPC send it) and the server time
 // per update, patches against whole values.
 import { createProjection, createSignal, flush } from "@solidjs/signals";
-import { live } from "@reactivly/core";
+import { liveStream } from "@reactivly/core";
 
 const size = Number(process.argv[2] ?? 1000);
 const updates = Number(process.argv[3] ?? 20);
@@ -66,13 +66,13 @@ async function measure(change: Change, fresh: boolean, keyed: boolean) {
   const [source, setSource] = createSignal(rows);
   const projection = createProjection<Post[]>(() => source(), [], { key: "id" });
   const read = fresh ? () => structuredClone(source()) : () => projection;
-  const gen = keyed ? live(read, { key: "id" }) : live(read);
+  const gen = keyed ? liveStream(read, { patch: "id" }) : liveStream(read);
   await gen.next(); // the whole list: the same in both modes
   let bytes = 0;
   let patches = 0;
   let whole = 0;
   // Computed before the clock starts. A change that leaves the same content (reversing one row)
-  // is dropped: `live` sends nothing for it with `key`, so waiting for it would never end.
+  // is dropped: `live` sends nothing for it with `patch`, so waiting for it would never end.
   const steps: Post[][] = [];
   for (let i = 1; i <= updates; i++) {
     const after = change(rows, i);

@@ -9,7 +9,7 @@ import {
   onCleanup,
 } from "@solidjs/signals";
 import { applyLiveUpdate } from "../src/client/index.js";
-import { live, type LiveState } from "../src/index.js";
+import { liveStream, type LiveState } from "../src/index.js";
 import { settle, tick } from "./helpers/time.js";
 
 /** Collects what a live generator emits, in the background. */
@@ -31,7 +31,7 @@ describe("live", () => {
   it("emits the current value of a sync signal, then each change", async () => {
     const [count, setCount] = createSignal(0);
     const ctrl = new AbortController();
-    const { states, done } = collect(live(count, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(count, { signal: ctrl.signal }));
     await settle();
     setCount(1);
     await settle();
@@ -50,7 +50,7 @@ describe("live", () => {
       return i * 10;
     });
     const ctrl = new AbortController();
-    const { states, done } = collect(live(data, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(data, { signal: ctrl.signal }));
     await settle(20);
     setId(2);
     await settle(20);
@@ -68,7 +68,7 @@ describe("live", () => {
       return v;
     });
     const ctrl = new AbortController();
-    const { states, done } = collect(live(data, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(data, { signal: ctrl.signal }));
     await settle(20);
     setN(2);
     await settle(20);
@@ -91,7 +91,7 @@ describe("live", () => {
     });
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(data, { signal: ctrl.signal, formatError: () => ({ message: "Server error" }) })
+      liveStream(data, { signal: ctrl.signal, formatError: () => ({ message: "Server error" }) })
     );
     await settle(10);
     ctrl.abort();
@@ -101,7 +101,7 @@ describe("live", () => {
 
   it("keeps only the latest state when the consumer is slow", async () => {
     const [count, setCount] = createSignal(0);
-    const gen = live(count);
+    const gen = liveStream(count);
     expect(await gen.next()).toEqual({ done: false, value: ready(0) });
     for (let i = 1; i <= 5; i++) {
       setCount(i);
@@ -116,7 +116,7 @@ describe("live", () => {
     let cleanups = 0;
     const ctrl = new AbortController();
     const { done } = collect(
-      live(
+      liveStream(
         () => {
           const data = createMemo(async () => {
             id();
@@ -138,7 +138,7 @@ describe("live", () => {
   it("disposes everything when the consumer calls return()", async () => {
     const [count, setCount] = createSignal(0);
     let runs = 0;
-    const gen = live(() => (runs++, count()));
+    const gen = liveStream(() => (runs++, count()));
     await gen.next();
     await gen.return();
     const before = runs;
@@ -152,7 +152,7 @@ describe("live", () => {
     ctrl.abort();
     let runs = 0;
     const states: unknown[] = [];
-    for await (const s of live(() => runs++, { signal: ctrl.signal })) states.push(s);
+    for await (const s of liveStream(() => runs++, { signal: ctrl.signal })) states.push(s);
     expect(states).toEqual([]);
     expect(runs).toBe(0);
   });
@@ -164,8 +164,8 @@ describe("live", () => {
 
     const a = new AbortController();
     const b = new AbortController();
-    const sa = collect(live(shared, { signal: a.signal }));
-    const sb = collect(live(shared, { signal: b.signal }));
+    const sa = collect(liveStream(shared, { signal: a.signal }));
+    const sb = collect(liveStream(shared, { signal: b.signal }));
     await settle();
     setCount(2);
     await settle();
@@ -193,8 +193,8 @@ describe("live", () => {
     const bob = createSession("bob");
 
     const ctrl = new AbortController();
-    const sa = collect(live(alice.greeting, { signal: ctrl.signal }));
-    const sb = collect(live(bob.greeting, { signal: ctrl.signal }));
+    const sa = collect(liveStream(alice.greeting, { signal: ctrl.signal }));
+    const sb = collect(liveStream(bob.greeting, { signal: ctrl.signal }));
     await settle();
     setGlobal(1);
     await settle();
@@ -225,7 +225,7 @@ describe("live", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => posts, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => posts, { signal: ctrl.signal }));
     await settle(10);
     setRows([
       { id: 1, name: "a" },
@@ -262,7 +262,7 @@ describe("live over store rows held by plain values", () => {
   ])("sends a change of a row: %s", async (_, view, expected) => {
     const [store, setStore] = setup();
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => view(store.list), { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => view(store.list), { signal: ctrl.signal }));
     await settle();
     const first = structuredClone(states[0]); // plain data, not proxies: it can be cloned
     setStore((s) => {
@@ -285,7 +285,7 @@ describe("live over store rows held by plain values", () => {
     const updates: unknown[] = [];
     let state: LiveState<Row[]> | undefined;
     const done = (async () => {
-      for await (const u of live(view, { signal: ctrl.signal, key: "id" })) {
+      for await (const u of liveStream(view, { signal: ctrl.signal, patch: "id" })) {
         updates.push(u);
         state = applyLiveUpdate(state, u);
       }
@@ -295,7 +295,7 @@ describe("live over store rows held by plain values", () => {
     await settle();
     ctrl.abort();
     await done;
-    expect(updates[1]).toMatchObject({ status: "patch", patch: { updated: [{ id: 1, name: "A" }] } });
+    expect(updates[1]).toMatchObject({ status: "patch", patch: { key: "id", in: [[1, { set: { name: "A" } }]] } });
     expect(state).toMatchObject({ value: [{ name: "A" }, { name: "b" }] });
   });
 
@@ -304,7 +304,7 @@ describe("live over store rows held by plain values", () => {
     const box: { row?: Row } = {};
     const [version, setVersion] = createSignal(0);
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => (version(), { box }), { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => (version(), { box }), { signal: ctrl.signal }));
     await settle();
     box.row = store.list[0];
     setVersion(1);
@@ -322,7 +322,7 @@ describe("live over store rows held by plain values", () => {
       const box: { row?: Row } = {};
       const [version, setVersion] = createSignal(0);
       const ctrl = new AbortController();
-      const read = () => live(() => (version(), box), { signal: ctrl.signal });
+      const read = () => liveStream(() => (version(), box), { signal: ctrl.signal });
       const first = collect(read());
       if (settled) {
         await settle();
@@ -349,7 +349,7 @@ describe("live over store rows held by plain values", () => {
     const parsed = JSON.parse('{"__proto__":{"label":"x"}}') as Record<string, unknown>;
     parsed.row = store.list[0];
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => ({ rows, parsed }), { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => ({ rows, parsed }), { signal: ctrl.signal }));
     await settle();
     ctrl.abort();
     await done;
@@ -369,7 +369,7 @@ describe("live over store rows held by plain values", () => {
     const loop: { self?: unknown; row: Row; price: Price; at: Date } = { row: store.list[0]!, price, at };
     loop.self = loop;
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => loop, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => loop, { signal: ctrl.signal }));
     await settle();
     ctrl.abort();
     await done;

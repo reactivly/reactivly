@@ -6,7 +6,7 @@ import { createMemo } from "@solidjs/signals";
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
 import { createDB } from "mysql-memory-server";
 import mysql from "mysql2/promise";
-import { live, type LiveState } from "../src/index.js";
+import { liveStream, type LiveState } from "../src/index.js";
 import {
   changesTriggerSql,
   createMysqlListener,
@@ -79,7 +79,7 @@ function observe(listener: MysqlListener, table: Parameters<MysqlListener["table
   const ctrl = new AbortController();
   const states: LiveState<number>[] = [];
   const done = (async () => {
-    for await (const s of live(reader, { signal: ctrl.signal })) states.push(s);
+    for await (const s of liveStream(reader, { signal: ctrl.signal })) states.push(s);
   })();
   return {
     states,
