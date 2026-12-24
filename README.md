@@ -352,7 +352,7 @@ createLiveClient({
 `onData` applies one update; pass it as the subscription's `onData`. Updates are applied in order with `useReducer`,
 even when React renders several at once. Needs `react` 18 or 19.
 
-### `createLiveQuery(fn)` — `@reactivly/core`
+### `createLiveQuery(fn, options?)` — `@reactivly/core`
 
 A query shared by every reader, declared **at module level** and read like a signal:
 `postsByLength(5)` returns the latest value of the query for `5`.
@@ -362,9 +362,22 @@ A query shared by every reader, declared **at module level** and read like a sig
 - **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
 - A query runs while someone reads it, and is released after its last reader leaves.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
+- `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
-The ESLint plugin catches it when you write it:
+```ts
+const ranking = createLiveQuery(readRanking, {
+  retry: { when: (error) => !(error instanceof Refused) }, // or `true`
+});
+```
+
+With `retry`, readers keep the last value (or stay `loading`) while the query is tried again: after `minDelay` (250 ms),
+then twice longer each time up to `maxDelay` (10 s), with jitter. A change of what the query read runs it at once.
+`when(error)` tells a passing failure from a final refusal: `false` gives the error to the readers, without retrying.
+It sees every error: log them there. `attempts: 5` also gives readers the error after 5 failures in a row, for an
+outage that lasts; the attempts go on.
+
+The ESLint plugin catches a query declared in a session when you write it:
 
 ```js
 // eslint.config.js

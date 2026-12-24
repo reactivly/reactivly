@@ -24,6 +24,31 @@ export type LiveQueryKey =
 /** A live query: call it with its arguments to read its latest value. */
 export type LiveQuery<A extends LiveQueryKey[], T> = (...args: A) => T;
 
+export interface LiveQueryRetry {
+  /** First delay before running again, in ms. Defaults to 250. */
+  minDelay?: number;
+  /** The delay doubles at each failure in a row, up to this, in ms. Defaults to 10 000. */
+  maxDelay?: number;
+  /**
+   * After this many failures in a row, the readers get the error, and the attempts go on.
+   * Never by default: they keep the last value, or stay loading, until an attempt succeeds.
+   */
+  attempts?: number;
+  /**
+   * Called with every error. `false` for a final refusal (not allowed, not found): the readers get
+   * it at once, and the query waits for the next change. Every error is retried by default.
+   */
+  when?: (error: unknown) => boolean;
+}
+
+export interface LiveQueryOptions {
+  /**
+   * Runs a failed query again while someone reads it, later and later: its readers keep the last
+   * value instead of getting the error. A change of what it read runs it at once. Off by default.
+   */
+  retry?: boolean | LiveQueryRetry;
+}
+
 type State<T> =
   | { status: "loading" }
   | { status: "ready"; value: T }
@@ -58,6 +83,7 @@ interface Member<T> {
  */
 export function createLiveQuery<A extends LiveQueryKey[], T>(
   fn: (...args: A) => Promise<T> | T,
+  options: LiveQueryOptions = {},
 ): LiveQuery<A, T> {
   if (getOwner())
     throw new Error(
@@ -65,6 +91,15 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
+  const retry = options.retry === true ? {} : options.retry || undefined;
+  const { minDelay = 250, maxDelay = 10_000, attempts = Infinity } = retry ?? {};
+  const retries = (error: unknown): boolean => {
+    try {
+      return retry !== undefined && (retry.when?.(error) ?? true);
+    } catch {
+      return false; // `when` itself fails: the readers get the error of the query
+    }
+  };
 
   const create = (key: string, args: A): Member<T> =>
     // Owned by no reader: a member outlives the reader that created it, until it has none.
@@ -88,6 +123,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         let dirty = false;
         let arming = false;
         let disposed = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let failures = 0; // in a row, among those retried
 
         const publish = (next: State<T>) => {
           if (!disposed) setState(next);
@@ -108,6 +145,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           previous?.();
         };
         function run() {
+          clearTimeout(timer);
           running = true;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
@@ -139,22 +177,32 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           void settled
             .then(
               (value) => {
+                failures = 0;
                 last = { current: value };
                 publish({ status: "ready", value });
               },
-              (error: unknown) =>
-                publish({ status: "error", error, value: last }),
+              (error: unknown) => {
+                failures = retries(error) ? failures + 1 : 0;
+                if (failures === 0 || failures > attempts)
+                  publish({ status: "error", error, value: last });
+              },
             )
             .finally(() => {
               running = false;
-              if (dirty && !disposed) {
+              if (disposed) return;
+              if (dirty) {
                 dirty = false;
                 run();
+              } else if (failures > 0) {
+                // ±25%: the queries that failed together do not all run at the same instant.
+                const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
+                timer = setTimeout(run, delay * (0.75 + Math.random() * 0.5));
               }
             });
         }
         onCleanup(() => {
           disposed = true;
+          clearTimeout(timer);
           members.delete(key);
         });
 

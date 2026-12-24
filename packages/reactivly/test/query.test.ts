@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEffect, createMemo, createRoot, createSignal } from "@solidjs/signals";
-import { createLiveQuery, live, type LiveState } from "../src/index.js";
-import { settle, tick } from "./helpers/time.js";
+import { createLiveQuery, live, type LiveQueryOptions, type LiveState } from "../src/index.js";
+import { settle, tick, until } from "./helpers/time.js";
 
 function collect<T>(gen: AsyncGenerator<LiveState<T>>) {
   const states: LiveState<T>[] = [];
@@ -281,6 +281,121 @@ describe("createLiveQuery", () => {
     ctrl.abort();
     await done;
     expect(states).toEqual([{ status: "loading" }, ready(2)]);
+  });
+
+  describe("retry", () => {
+    /** A query over a signal, whose runs fail as told; reads it through live(). */
+    function failing(retry: LiveQueryOptions["retry"]) {
+      const [n, setN] = createSignal(0);
+      const state = { fail: undefined as string | undefined, runs: [] as number[] };
+      const query = createLiveQuery(
+        async () => {
+          const value = n();
+          state.runs.push(performance.now());
+          await tick(1);
+          if (state.fail) throw new Error(state.fail);
+          return value;
+        },
+        { retry },
+      );
+      const ctrl = new AbortController();
+      const { states, done } = collect(live(() => query(), { signal: ctrl.signal }));
+      return { state, setN, states, stop: () => (ctrl.abort(), done) };
+    }
+
+    it("readers keep the last value while the query is retried, later and later", async () => {
+      const { state, setN, states, stop } = failing({ minDelay: 40, maxDelay: 80 });
+      await until(() => states.at(-1)?.status === "ready");
+      state.fail = "down";
+      state.runs.length = 0;
+      setN(1);
+      await until(() => state.runs.length === 4);
+      state.fail = undefined;
+      await until(() => state.runs.length === 5);
+      await settle(100);
+      await stop();
+      const gaps = state.runs.slice(1).map((t, i) => t - state.runs[i]!);
+      expect(state.runs).toHaveLength(5); // no more once it worked
+      expect(gaps[0]).toBeGreaterThan(25);
+      expect(gaps[1]).toBeGreaterThan(55);
+      expect(gaps[3]).toBeLessThan(200); // capped (80 ms ±25%, and slow timers)
+      expect(states).toEqual([{ status: "loading" }, ready(0), ready(1)]);
+    });
+
+    it("stays loading without a first value", async () => {
+      const { state, states, stop } = failing(true);
+      state.fail = "down";
+      await until(() => state.runs.length === 2);
+      state.fail = undefined;
+      await until(() => states.at(-1)?.status === "ready");
+      await stop();
+      expect(states).toEqual([{ status: "loading" }, ready(0)]);
+    });
+
+    it("a change meanwhile runs it at once", async () => {
+      const { state, setN, states, stop } = failing({ minDelay: 60_000 });
+      state.fail = "down";
+      await until(() => state.runs.length === 1);
+      await settle(10);
+      state.fail = undefined;
+      setN(5);
+      await until(() => states.at(-1)?.status === "ready");
+      await stop();
+      expect(states.at(-1)).toEqual(ready(5));
+      expect(state.runs).toHaveLength(2);
+    });
+
+    it("gives a final refusal at once, without retrying", async () => {
+      const { state, setN, states, stop } = failing({
+        minDelay: 5,
+        when: (e) => (e as Error).message !== "forbidden",
+      });
+      await until(() => states.at(-1)?.status === "ready");
+      state.fail = "forbidden";
+      setN(1);
+      await until(() => states.at(-1)?.status === "error");
+      await settle(50);
+      expect(state.runs).toHaveLength(2);
+      expect(states.at(-1)).toEqual({ status: "error", error: { message: "forbidden" }, value: 0 });
+      state.fail = undefined;
+      setN(2);
+      await until(() => states.at(-1)?.status === "ready");
+      await stop();
+    });
+
+    it("gives the error after `attempts` failures, and still recovers", async () => {
+      const { state, states, stop } = failing({ minDelay: 5, maxDelay: 10, attempts: 2 });
+      state.fail = "down";
+      await until(() => states.at(-1)?.status === "error");
+      expect(state.runs).toHaveLength(3);
+      await until(() => state.runs.length > 4);
+      state.fail = undefined;
+      await until(() => states.at(-1)?.status === "ready");
+      await stop();
+    });
+
+    it("stops with the last reader", async () => {
+      const { state, stop } = failing({ minDelay: 20 });
+      state.fail = "down";
+      await until(() => state.runs.length === 2);
+      await settle(5);
+      await stop();
+      const { length } = state.runs;
+      await settle(150);
+      expect(state.runs).toHaveLength(length);
+    });
+
+    it("a `when` that throws gives the error of the query", async () => {
+      const { state, states, stop } = failing({
+        when: () => {
+          throw new Error("bug");
+        },
+      });
+      state.fail = "down";
+      await until(() => states.at(-1)?.status === "error");
+      await stop();
+      expect(states.at(-1)).toEqual({ status: "error", error: { message: "down" } });
+    });
   });
 
   it("must be declared outside any root", () => {
