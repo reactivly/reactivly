@@ -10,3 +10,12 @@ export async function settle(ms = 0) {
     await tick();
   }
 }
+
+/** Waits for a condition, on real timers (sockets, databases). */
+export async function until(check: () => boolean, what = "a condition", ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Still waiting for ${what} after ${ms} ms`);
+    await tick(5);
+  }
+}

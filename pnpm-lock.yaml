@@ -402,9 +402,21 @@ importers:
       '@arethetypeswrong/cli':
         specifier: ^0.18.6
         version: 0.18.6
+      '@orpc/client':
+        specifier: ^1.17.4
+        version: 1.17.4
+      '@orpc/server':
+        specifier: ^1.17.4
+        version: 1.17.4(ws@8.23.4)
       '@solidjs/signals':
         specifier: ^2.0.5
         version: 2.0.5
+      '@trpc/client':
+        specifier: ^11.37.2
+        version: 11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@6.0.3))(typescript@6.0.3)
+      '@trpc/server':
+        specifier: ^11.37.2
+        version: 11.37.2(@types/ws@8.18.2)(typescript@6.0.3)
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
@@ -414,12 +426,18 @@ importers:
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       '@vlasky/zongji':
         specifier: ^0.9.0
         version: 0.9.0(@types/node@24.19.5)
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(mysql2@3.27.0(@types/node@24.19.5))(pg@8.23.1)
+      embedded-postgres:
+        specifier: 19.0.0-beta.20
+        version: 19.0.0-beta.20
       eslint:
         specifier: ^10.17.0
         version: 10.17.0(supports-color@11.0.0)
@@ -441,6 +459,9 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
+      ws:
+        specifier: ^8.23.4
+        version: 8.23.4
 
 packages:
 

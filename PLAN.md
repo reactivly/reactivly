@@ -10,7 +10,7 @@
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Moteur réactif            | `@solidjs/signals`, **utilisé tel quel** par les utilisateurs. Pas de `signal`, `derived` ou `source` maison                                                                                                           |
 | Ce qu'on ajoute           | Seulement ce qui est nécessaire, ou qui apporte un gain net en DX : le pont `live`, les adaptateurs de sources externes, les hooks client                                                                              |
-| Transport                 | Aucun lien avec tRPC ni oRPC. Les utilisateurs configurent leur transport eux-mêmes                                                                                                                                    |
+| Transport                 | Aucun lien avec tRPC ni oRPC : aucun import, aucun sous-chemin par transport. Les utilisateurs configurent leur transport eux-mêmes ; le client (`createLiveClient`) reçoit de quoi l'ouvrir et s'y abonner             |
 | Format commun             | `AsyncGenerator` + `AbortSignal`, accepté par les subscriptions tRPC v11 et les handlers oRPC                                                                                                                          |
 | Portée (global / session) | **Lexicale** : une primitive créée au niveau du module est globale ; une primitive créée dans le `createRoot` d'une connexion est propre à cette connexion. Pas d'`AsyncLocalStorage`, pas de contexte Solid implicite |
 | Dépendance Solid          | `@solidjs/signals` en **peerDependency** : une seule instance du runtime, sinon le suivi des dépendances se casse entre paquets                                                                                        |
@@ -33,7 +33,9 @@
 | `applyLiveUpdate`, `liveStates` (`@reactivly/core/client`)            | Appliquer les patches de `live(fn, { key })` côté client : aucun transport ne sait le faire. Sans dépendance, pour tout runtime                                                                                                           |
 | `useLiveState()` (`@reactivly/core/react`) ; Vue plus tard            | `[state, onData]` : applique chaque mise à jour dans l'ordre (`useReducer`), même quand React en regroupe plusieurs dans un rendu                                                                                                           |
 
-Rien d'autre. En particulier, pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
+| `createLiveClient({ connect, close })` (`@reactivly/core/client`)     | Suivre des flux live sur une seule connexion et reprendre ceux que le serveur a refusés ou terminés : tRPC ne reprend que les coupures. Transport fourni par l'application (`connect`), aucun importé                                      |
+
+Un ajout doit être ce que ni Solid ni le transport ne font, et que chaque application devrait sinon réécrire (`docs/proposition-client-et-robustesse.md`). Pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
 
 ## 3. Exemple
 
@@ -172,7 +174,7 @@ examples/orpc/
 | `@reactivly/core/pg`                | `createPgListener`, `notifyTriggerSql`, `channelFor` | `pg` (les tables Drizzle sont reconnues sans importer `drizzle-orm`) |
 | `@reactivly/core/fs`                | `watchFile`                                          | —                                                                    |
 | `@reactivly/core/sqlite`            | `createSqliteListener`, `changesTriggerSql`          | — (une fonction de requête, aucun pilote importé)                    |
-| `@reactivly/core/client`            | `applyLiveUpdate`, `applyPatch`, `liveStates`        | — (ni Node, ni Solid : navigateur ou tout runtime)                   |
+| `@reactivly/core/client`            | `applyLiveUpdate`, `applyPatch`, `liveStates`, `createLiveClient` | — (ni Node, ni Solid : navigateur ou tout runtime)                   |
 | `@reactivly/core/react`             | `useLiveState`                                       | `react`                                                              |
 | `@reactivly/core/vue` (plus tard)   | Composable `LiveState`                               | `vue`                                                                |
 

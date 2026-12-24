@@ -76,7 +76,7 @@ export default tseslint.config(
     files: ["packages/reactivly/src/client/**/*.ts"],
     rules: restrict([
       { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
-      { group: ["*", "../*", "../**", "!../core", "!../core/**", "!../index", "!../index.js"], message: "@reactivly/core/client has no dependency and imports no other sub-path." },
+      { regex: "^(?!\\./|\\.\\./core/|\\.\\./index(\\.js)?$)", message: "@reactivly/core/client has no dependency and imports no other sub-path." },
     ]),
   },
   {

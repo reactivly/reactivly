@@ -157,6 +157,32 @@ type LiveState<T> =
 Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
 `experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
 
+#### One connection for the page
+
+`createLiveClient` follows live procedures over one connection shared by the whole page, with any
+transport: it applies the updates, and starts a subscription again when it ends.
+
+```ts
+import { createLiveClient, type LiveState } from "@reactivly/core/client";
+
+export const feed = createLiveClient({
+  connect: () => {
+    const socket = createWSClient({ url, connectionParams: async () => ({ token: await token() }) });
+    return { socket, api: createTRPCClient<AppRouter>({ links: [wsLink({ client: socket })] }) };
+  },
+  close: ({ socket }) => socket.close(),
+});
+
+const stop = feed.follow(
+  ({ api }, on) => api.posts.subscribe(undefined, on),
+  (state: LiveState<Post[]>) => render(state),
+);
+feed.restart(); // the account changed
+```
+
+tRPC resumes what a network cut interrupted, but not a subscription the server refused (an expired
+token) or ended: this does. In React: `useEffect(() => feed.follow(start, setState), [])`.
+
 #### Large lists: send patches
 
 Give `live` the key of the rows and a list is sent whole once, then as patches of what the client
@@ -287,6 +313,33 @@ The client side of patches, for any runtime and transport, with no dependency (n
 - `liveStates(updates)`: turns an `AsyncIterable` of updates (an oRPC stream) into an async generator of `LiveState`s.
 - `applyPatch(list, patch)`: applies one `LivePatch` to a list.
 - The protocol types (`LiveState`, `LiveUpdate`, `LivePatch`…) are exported too.
+
+### `createLiveClient(options)` — `@reactivly/core/client`
+
+- `connect(lost)`: opens the connection shared by every subscription, when the first one starts. What it returns is given to each of them. Call `lost()` when the connection is gone, for a transport that does not reconnect by itself (a bare `WebSocket` with oRPC); tRPC's WebSocket client reconnects.
+- `close(connection)`: called `idle` ms (default 5000) after the last subscription stops, and by `restart()` and `close()`.
+- `retry: { minDelay, maxDelay, when }`: a subscription that ends starts again after 1 s, then twice longer each time up to 30 s, with jitter. `when(error)` returning `false` gives up, until `restart()`.
+
+The client:
+
+- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`): the compiler checks it against the procedure.
+- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same.
+- `restart()`: a new connection for everything, e.g. for another account. Values are forgotten (`loading`), late answers to the previous subscriptions are ignored.
+- `close()`: stops everything.
+
+While tRPC reconnects by itself after a cut, the last state stays: use the `onClose` and `onOpen` of `createWSClient` to show it.
+
+```ts
+// oRPC, with a bare WebSocket
+createLiveClient({
+  connect: (lost) => {
+    const socket = new WebSocket(url);
+    socket.addEventListener("close", lost);
+    return { socket, api: createORPCClient<RouterClient<typeof router>>(new RPCLink({ websocket: socket })) };
+  },
+  close: ({ socket }) => socket.close(),
+});
+```
 
 ### `useLiveState()` — `@reactivly/core/react`
 
