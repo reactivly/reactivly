@@ -111,9 +111,10 @@ await a.client.addPost.mutate({ name: marker });
 await sleep(800);
 check("NOTIFY refreshes posts for A", !!postsA.value()?.some((p) => p.name === marker), postsA.last());
 check("NOTIFY refreshes posts for B", !!postsB.value()?.some((p) => p.name === marker), postsB.last());
-// Posts are sent with `key: "id"`: the whole list first, then patches.
+// Posts are sent with `patch: "id"`: the whole list first, then patches.
+const listPatch = (u: LiveUpdate<unknown>) => (u.status === "patch" && u.patch.key !== undefined ? u.patch : undefined);
 check("posts start with the whole list", postsA.updates.find((u) => u.status !== "loading")?.status === "ready", postsA.updates[0]);
-check("an insert is sent as a patch", postsA.updates.some((u) => u.status === "patch" && !!u.patch.added?.some(([, p]) => p.name === marker)), postsA.updates.at(-1));
+check("an insert is sent as a patch", postsA.updates.some((u) => !!listPatch(u)?.added?.some(([, p]) => (p as { name: string }).name === marker)), postsA.updates.at(-1));
 check("shared item count follows", countA.value() === n0 + 1, countA.last());
 // A write re-runs the shared query: the clients get the new value only, no refreshing state.
 check("a write sends no refreshing state", !postsA.states.some((s) => s.status === "ready" && s.refreshing));
@@ -129,7 +130,7 @@ const id = postsB.value()!.find((p) => p.name === marker)!.id;
 await b.client.deletePost.mutate({ id });
 await sleep(800);
 check("delete propagates", !postsB.value()!.some((p) => p.id === id), postsB.last());
-check("a delete is sent as a patch", postsB.updates.some((u) => u.status === "patch" && !!u.patch.removed?.includes(id)), postsB.updates.at(-1));
+check("a delete is sent as a patch", postsB.updates.some((u) => !!listPatch(u)?.removed?.includes(id)), postsB.updates.at(-1));
 const postsB2 = watch<{ id: number; name: string }[]>((o) => b.client.posts.subscribe(undefined, o));
 await sleep(500);
 check("the patched list equals the list a new subscriber gets", JSON.stringify(postsB.value()) === JSON.stringify(postsB2.value()), [postsB.value(), postsB2.value()]);

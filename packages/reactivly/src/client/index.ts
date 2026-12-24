@@ -3,10 +3,9 @@
 export type {
   LiveError,
   LiveKey,
-  LiveKeyOf,
+  LiveListPatch,
+  LiveObjectPatch,
   LivePatch,
-  LiveRow,
-  LiveRowChange,
   LiveState,
   LiveUpdate,
 } from "../core/protocol.js";

@@ -35,7 +35,7 @@ describe("live, as a tRPC procedure", () => {
       signal: t.procedure.subscription(live(s.rows)),
       accessor: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
       value: t.procedure.subscription(live(({ ctx }) => ctx.session.posts())),
-      patches: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { key: "id" })),
+      patches: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { patch: "id" })),
       user: signedIn.subscription(live(({ ctx }) => ctx.user)),
       input: t.procedure.input((id: unknown) => id as number).subscription(live(({ input }) => s.from(input))),
       query: t.procedure.subscription(live(s.all)),
@@ -44,7 +44,7 @@ describe("live, as a tRPC procedure", () => {
         live((): number => { throw new Error("secret"); }, { formatError: () => ({ message: "hidden" }) })
       ),
       // @ts-expect-error not a property of the rows
-      wrongKey: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { key: "nope" })),
+      wrongKey: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { patch: "nope" })),
       // @ts-expect-error the signal is that of the call
       oldForm: t.procedure.subscription(live(s.rows, { signal: new AbortController().signal })),
     });
@@ -102,7 +102,7 @@ describe("live, as an oRPC procedure", () => {
     const base = os.$context<{ session: typeof s.session }>();
     const client = createRouterClient(
       {
-        posts: base.handler(live(({ context }) => context.session.posts, { key: "id" })),
+        posts: base.handler(live(({ context }) => context.session.posts, { patch: "id" })),
       },
       { context: { session: s.session } }
     );

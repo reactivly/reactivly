@@ -54,7 +54,7 @@ describe("over tRPC", () => {
         }
         const stop = new AbortController();
         stops.add(stop);
-        yield* liveStream(rows, { signal: AbortSignal.any([signal!, stop.signal]), key: "id" });
+        yield* liveStream(rows, { signal: AbortSignal.any([signal!, stop.signal]), patch: "id" });
       }),
       me: t.procedure.subscription(async function* ({ ctx, signal }) {
         yield* liveStream(() => ctx.account, { signal });
@@ -140,7 +140,7 @@ describe("over oRPC", () => {
     const [rows, setRows] = createSignal<Row[]>([{ id: 1, name: "a" }]);
     const router = {
       rows: os.handler(async function* ({ signal }) {
-        yield* liveStream(rows, { signal, key: "id" });
+        yield* liveStream(rows, { signal, patch: "id" });
       }),
     };
     const { wss, url } = await listen();

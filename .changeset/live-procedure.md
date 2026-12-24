@@ -7,10 +7,10 @@
 ```ts
 // before
 posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-  yield* live(ctx.session.posts, { signal, key: "id" });
+  yield* live(ctx.session.posts, { signal });
 }),
 // after
-posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { key: "id" })),
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
 ```
 
 The generator is now `liveStream(fn, { signal })`, for a procedure that does something around the subscription: renaming `live` to `liveStream` is enough to keep the old code. What clients receive does not change.

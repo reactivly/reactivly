@@ -5,8 +5,8 @@ import {
   createRoot,
   isPending,
 } from "@solidjs/signals";
-import { copy, diffList, equal } from "./patch.js";
-import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
+import { copy, diff } from "./patch.js";
+import type { LiveError, LivePatchKeys, LiveState, LiveUpdate } from "./protocol.js";
 import { counters } from "./stats.js";
 import { read, track, updateRead } from "./stores.js";
 import { isLiveQuery, withWaiting } from "./waiting.js";
@@ -21,17 +21,18 @@ export interface LiveOptions {
 
 export interface LivePatchOptions<T> extends LiveOptions {
   /**
-   * Sends patches instead of the whole list: the property that keys each row (a string or a
-   * number, unique in the list), usually the `key` of the projection. The client applies them
-   * with `applyLiveUpdate` from `@reactivly/core/client`.
+   * Sends only what changed, after a first whole value. Objects are compared property by property,
+   * at any depth: `true` is enough when there is no list to follow. For a list, give the property
+   * that identifies its rows (a string or a number, unique in the list), in the shape of the value:
+   *
+   * - `"id"`: the value is a list, whose rows have an `id`;
+   * - `{ messages: "id" }`: a list in an object;
+   * - `{ messages: { key: "id", rows: { reactions: "userId" } } }`: a list in the rows of a list.
+   *
+   * A list without a key here is sent whole when it changes. The client applies the patches with
+   * `useLive`, or `applyLiveUpdate` from `@reactivly/core/client`.
    */
-  key: LiveKeyOf<T>;
-  /**
-   * Sends only the properties that changed in a row, instead of the whole row: worth it when
-   * rows change often and little (positions, counters). Clients must run
-   * `@reactivly/core/client` 0.5 or later: older ones ignore these changes.
-   */
-  partial?: boolean;
+  patch: LivePatchKeys<T> | ([Extract<T, readonly unknown[]>] extends [never] ? true : never);
 }
 
 export interface LiveStreamOptions extends LiveOptions {
@@ -39,11 +40,10 @@ export interface LiveStreamOptions extends LiveOptions {
   signal?: AbortSignal;
 }
 
-// `key?: undefined`: options holding a `key` widened to `string` must not land in the overload
+// `patch?: false`: options holding a `patch` widened to `string` must not land in the overload
 // that sends whole states.
 interface Whole {
-  key?: undefined;
-  partial?: undefined;
+  patch?: false | undefined;
 }
 
 /** What tRPC and oRPC call a procedure with: the context, the input, and the client's `signal`. */
@@ -58,23 +58,14 @@ const defaultFormatError = (error: unknown): LiveError => ({
   message: error instanceof Error ? error.message : String(error),
 });
 
-
-/**
- * A deep copy of what is sent, or `undefined` if it cannot be copied (the next value is then
- * sent whole). `same` holds the rows already copied, by index: only the others are copied.
- */
-function copySent<T>(value: T, same: readonly unknown[] = []): { value: T } | undefined {
+/** A deep copy of what is sent, or `undefined` if it cannot be copied: the next value is then sent whole. */
+function copySent<T>(value: T): { value: T } | undefined {
   try {
-    if (!same.length || !Array.isArray(value)) return { value: copy(value) };
-    const copies = new Map<object, unknown>();
-    return { value: value.map((row: unknown, i) => same[i] ?? copy(row, copies)) as T };
+    return { value: copy(value) };
   } catch {
     return undefined;
   }
 }
-
-const isEmptyPatch = (patch: LivePatch<unknown>) =>
-  !patch.removed && !patch.updated && !patch.changed && !patch.added && !patch.order;
 
 function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
   if (!a || a.status !== b.status) return false;
@@ -98,7 +89,7 @@ function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
  * `read` gets what the transport calls the procedure with, and returns a value or an accessor. It
  * runs again at each change. The subscription stops with the client's `signal`.
  *
- * With `key`, a list is sent whole first, then as patches (see {@link LiveUpdate}).
+ * With `patch`, the value is sent whole first, then as patches (see {@link LiveUpdate}).
  */
 export function live<C extends LiveCall, T>(
   read: (call: C) => T,
@@ -110,7 +101,7 @@ export function live<C extends LiveCall, T>(
 ): (call: C) => AsyncGenerator<LiveState<LiveRead<T>>, void, undefined>;
 export function live<C extends LiveCall, T>(
   read: (call: C) => T,
-  options: LiveOptions & { key?: string; partial?: boolean } = {}
+  options: LiveOptions & { patch?: unknown } = {}
 ): (call: C) => AsyncGenerator<LiveUpdate<LiveRead<T>>, void, undefined> {
   return (call) => {
     const value = (): LiveRead<T> => {
@@ -142,7 +133,7 @@ export function live<C extends LiveCall, T>(
  * states are dropped, never queued. Everything created for the subscription
  * is disposed when the consumer stops (`return()`) or `signal` aborts.
  *
- * With `key`, a list is sent whole first, then as patches of the list the
+ * With `patch`, the value is sent whole first, then as patches of the one the
  * consumer already has (see {@link LiveUpdate}).
  */
 export function liveStream<T>(
@@ -155,9 +146,9 @@ export function liveStream<T>(
 ): AsyncGenerator<LiveState<T>, void, undefined>;
 export async function* liveStream<T>(
   fn: () => T,
-  options: LiveStreamOptions & { key?: string; partial?: boolean } = {}
+  options: LiveStreamOptions & { patch?: unknown } = {}
 ): AsyncGenerator<LiveUpdate<T>, void, undefined> {
-  const { signal, formatError = defaultFormatError, key, partial } = options;
+  const { signal, formatError = defaultFormatError, patch: keys } = options;
   if (signal?.aborted) return;
 
   let next: LiveState<T> | undefined;
@@ -225,30 +216,36 @@ export async function* liveStream<T>(
   });
   updating = true;
 
-  // With `key`: the value the consumer has, the base of the next patch. Computed here, for
-  // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
+  // With `patch`: the value the consumer has, the base of the next patch. Computed here, for
+  // the states actually sent, since a slow consumer skips some. A copy: the objects of a plain
   // signal can be mutated in place later, and the base must stay what was sent. It is never
-  // handed out nor changed, so the copies of unchanged rows pass from one base to the next.
+  // handed out nor changed, so the copies of what did not change pass from one base to the next.
   let sent: { value: T } | undefined;
   // The `refreshing` of the ready value the consumer shows; `undefined` while it shows none.
   let shown: boolean | undefined;
   /** What to send for `state`; `undefined` when the consumer already shows exactly that. */
-  const toUpdate = (state: LiveState<T>, key: string): LiveUpdate<T> | undefined => {
+  const toUpdate = (state: LiveState<T>): LiveUpdate<T> | undefined => {
     const base = sent;
     const was = shown;
     shown = state.status === "ready" ? state.refreshing : undefined;
+    sent = undefined;
     if (state.status !== "ready" || !base) {
-      sent = state.status !== "loading" && "value" in state ? copySent(state.value as T) : undefined;
+      if (state.status !== "loading" && "value" in state) sent = copySent(state.value as T);
       return state;
     }
-    const same: unknown[] = [];
-    const patch = diffList<never>(base.value, state.value, key, same, partial);
-    sent = copySent(state.value, same);
-    const unchanged = patch ? isEmptyPatch(patch) : equal(base.value, state.value);
-    // A new list with the same content (a filtered view whose excluded rows changed): only a
-    // change of `refreshing`, or leaving an error, is worth a message.
-    if (unchanged && was === state.refreshing) return undefined;
-    return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;
+    let result: ReturnType<typeof diff>;
+    try {
+      result = diff(base.value, state.value, keys);
+    } catch {
+      return state; // something in it cannot be copied
+    }
+    sent = { value: result.base as T };
+    const { patch } = result;
+    if (!patch) return state;
+    // The same content (a filtered view whose excluded rows changed): only a change of
+    // `refreshing`, or leaving an error, is worth a message.
+    if (was === state.refreshing && Object.keys(patch).length === 0) return undefined;
+    return { status: "patch", patch, refreshing: state.refreshing };
   };
 
   counters.subscriptions++;
@@ -259,12 +256,12 @@ export async function* liveStream<T>(
       if (done) break;
       const state = next;
       next = undefined;
-      // With `key`, a ready list goes to `toUpdate` even with the same reference: its rows may
-      // have been mutated in place.
-      const byContent = key !== undefined && state?.status === "ready" && Array.isArray(state.value);
+      // With `patch`, a ready object goes to `toUpdate` even with the same reference: it may have
+      // been mutated in place.
+      const byContent = keys && state?.status === "ready" && typeof state.value === "object";
       if (!state || (!byContent && sameState(last, state))) continue;
       last = state;
-      const update = key === undefined ? state : toUpdate(state, key);
+      const update = keys ? toUpdate(state) : state;
       if (update) yield update;
     }
   } finally {
