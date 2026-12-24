@@ -1,8 +1,9 @@
 import type { Accessor } from "@solidjs/signals";
 import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
+import { heartbeatDelays, inTime, NoAnswer, type HeartbeatOptions } from "../shared/heartbeat.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
-export type { ReconnectOptions, TableRef };
+export type { HeartbeatOptions, ReconnectOptions, TableRef };
 
 /** Table holding the change counters written by {@link changesTriggerSql}'s triggers. */
 export const CHANGES_TABLE = "_reactivly_changes";
@@ -29,6 +30,14 @@ interface CommonConfig {
    * change.
    */
   batch?: number;
+  /**
+   * Detects a connection that died without a word (network cut, firewall dropping idle
+   * connections): nothing tells it from a database without writes. In binlog mode, the server
+   * sends a sign of life after `interval` without events, and a stream silent for `interval` +
+   * `timeout` is lost: readers get the error, and a new one opens. In triggers mode, only
+   * `timeout` counts: the longest wait for `query`. `false` trusts the connection.
+   */
+  heartbeat?: HeartbeatOptions | false;
 }
 
 /**
@@ -143,6 +152,11 @@ interface BinlogReader {
   once(event: "ready", listener: () => void): unknown;
   once(event: "error", listener: (err: Error) => void): unknown;
   removeAllListeners(event?: string): unknown;
+  /** The mysql2 connection of the stream, created by `start`. */
+  connection?: {
+    query(sql: string, done: (err: unknown) => void): unknown;
+    stream?: { bytesRead?: number };
+  } | null;
 }
 
 interface BinlogEvent {
@@ -196,7 +210,40 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
     }
   };
 
+  const heartbeat = heartbeatDelays(config.heartbeat);
+  const watches = new WeakMap<BinlogReader, ReturnType<typeof setInterval>>();
+
+  /** Asks the server for signs of life; before the stream starts, on the same connection. */
+  const askHeartbeat = (z: BinlogReader) => {
+    if (!heartbeat) return;
+    const period = Math.round(heartbeat.interval * 1e6); // ns; "master" before MySQL 8.4 and on MariaDB
+    // An error here is one of the connection, which the reader reports.
+    z.connection?.query(`SET @master_heartbeat_period = ${period}, @source_heartbeat_period = ${period}`, () => {});
+  };
+
+  /**
+   * Calls `dead` when nothing comes any more. Counts bytes, not events: zongji hides the events
+   * of other tables. Counts checks, not time: a blocked event loop is not a silent server.
+   */
+  const watch = (z: BinlogReader, dead: (err: Error) => void) => {
+    if (!heartbeat) return;
+    const received = () => z.connection?.stream?.bytesRead;
+    let last = received();
+    if (last === undefined) return;
+    let silent = 0;
+    const timer = setInterval(() => {
+      const now = received();
+      silent = now === last ? silent + 1 : 0;
+      last = now;
+      if (silent < 4) return;
+      clearInterval(timer);
+      dead(new Error("The MySQL binlog stream does not answer"));
+    }, (heartbeat.interval + heartbeat.timeout) / 4);
+    watches.set(z, timer);
+  };
+
   const dispose = (z: BinlogReader) => {
+    clearInterval(watches.get(z));
     z.removeAllListeners();
     z.on("error", () => {}); // a late socket error must not crash the process
     z.stop();
@@ -211,18 +258,20 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
       })) as ZongJiModule;
       const z = new ZongJi(connection);
       try {
-        await new Promise<void>((resolve, reject) => {
+        const ready = new Promise<void>((resolve, reject) => {
           z.once("ready", resolve);
           z.on("error", reject);
           z.start({ startAtEnd: true, serverId, ...filters() });
+          askHeartbeat(z);
         });
+        await inTime(ready, heartbeat?.timeout, "The MySQL server does not answer");
       } catch (err) {
         dispose(z);
         throw err;
       }
       z.removeAllListeners("error");
       z.on("binlog", onEvent);
-      z.on("error", (err) => {
+      const onLost = (err: Error) => {
         // The stream is gone: readers get the error, and a new stream opens (see `reconnect`).
         if (reader) stopReader(reader);
         reader = undefined;
@@ -230,7 +279,9 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
         lost = true;
         channels.fail(err);
         if (config.reconnect !== false && !closed && channels.active().length > 0) retry.schedule();
-      });
+      };
+      z.on("error", onLost);
+      watch(z, onLost);
       return z;
     })().catch((err: unknown) => {
       if (reader === opening) reader = undefined; // a late failure must not clear a newer stream
@@ -306,6 +357,7 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
 
 function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   const { query, interval = 500, batch = 10 } = config;
+  const timeout = heartbeatDelays(config.heartbeat)?.timeout;
   /** Last counter sum seen per table. */
   const seen = new Map<string, string>();
   let poll: ReturnType<typeof setInterval> | undefined;
@@ -313,12 +365,33 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   let generation = 0;
   /** A check failed: the readers have the error, the next successful check re-runs them. */
   let failed = false;
+  /** Reads given up on, whose `query` still holds a connection: they space out the next checks. */
+  let abandoned = 0;
+  let pausedUntil = 0;
+  let answers = 0;
+  const noAnswer = "The MySQL server does not answer";
+  const paused = () => abandoned > 0 && Date.now() < pausedUntil;
 
   const readCounters = async (tables: string[]) => {
-    const rows = (await query(
+    const answersBefore = answers;
+    const answer = query(
       `SELECT tbl, SUM(version) AS version FROM ${quoteIdent(CHANGES_TABLE)} ` +
         `WHERE tbl IN (${tables.map(quoteLiteral).join(", ")}) GROUP BY tbl`
-    )) as { tbl: string; version: unknown }[];
+    );
+    // One read without an answer would stop the polling: the next one waits for it.
+    const rows = (await inTime(answer, timeout, noAnswer).catch((err: unknown) => {
+      if (err instanceof NoAnswer) {
+        abandoned++;
+        const settled = () => void abandoned--;
+        answer.then(settled, settled);
+        // One more timeout, then twice longer each time, up to 6: 10 s to 1 minute by default.
+        // Not if the server answered another read meanwhile: only this one was lost.
+        if (answers === answersBefore) pausedUntil = Date.now() + timeout! * Math.min(6, 2 ** (abandoned - 1));
+      }
+      throw err;
+    })) as { tbl: string; version: unknown }[];
+    answers++;
+    pausedUntil = 0;
     const versions = new Map(rows.map((row) => [row.tbl, String(row.version)]));
     for (const table of tables)
       if (!versions.has(table))
@@ -329,6 +402,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   const check = async () => {
     const tables = channels.active();
     if (checking || tables.length === 0) return;
+    if (paused()) return;
     checking = true;
     const run = generation;
     try {
@@ -378,9 +452,11 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         const run = generation;
         let version: string;
         try {
+          if (paused()) throw new NoAnswer(noAnswer); // readers that come and go must not add reads
           version = (await readCounters([table])).get(table)!;
         } catch (err) {
-          failed = true; // the polling retries; its first success re-runs this reader
+          // The polling retries; its first success re-runs this reader (if it is still there).
+          if (run === generation) failed = true;
           throw err;
         }
         if (run === generation && channels.active().includes(table)) seen.set(table, version);

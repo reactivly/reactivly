@@ -1,6 +1,7 @@
 // Runs against a real MySQL: mysql-memory-server downloads it once (cached in the temp folder)
 // and starts a throwaway server.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import net from "node:net";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
 import { createDB } from "mysql-memory-server";
@@ -97,6 +98,16 @@ function observe(listener: MysqlListener, table: Parameters<MysqlListener["table
   };
 }
 
+/** Runs a test on a simulated clock: `advance` moves it. For listeners that do not reach the server. */
+async function onFakeClock(test: (advance: (ms: number) => Promise<unknown>) => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  try {
+    await test((ms) => vi.advanceTimersByTimeAsync(ms));
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** The id of the binlog dump connection, once the stream is open. */
 async function dumpId(timeout = 5000) {
   const end = Date.now() + timeout;
@@ -113,6 +124,35 @@ const binlogDumps = async () => {
   const [rows] = await app.query("SHOW PROCESSLIST");
   return (rows as { Command: string }[]).filter((r) => r.Command.startsWith("Binlog Dump")).length;
 };
+
+/** A relay to the server that can go silent without closing anything, as a dead network does. */
+async function relay() {
+  const pairs: { client: net.Socket; server: net.Socket; muted: boolean }[] = [];
+  const proxy = net.createServer((client) => {
+    const pair = { client, server: net.connect(server.port, "127.0.0.1"), muted: state.muteNew };
+    pairs.push(pair);
+    const pipe = (from: net.Socket, to: net.Socket) => {
+      from.on("data", (data) => void (pair.muted || to.write(data)));
+      from.on("error", () => {});
+      from.on("close", () => void (pair.muted || to.destroy()));
+    };
+    pipe(client, pair.server);
+    pipe(pair.server, client);
+  });
+  const state = { muteNew: false };
+  await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r));
+  return {
+    state,
+    port: (proxy.address() as net.AddressInfo).port,
+    connections: () => pairs.length,
+    open: () => pairs.filter((p) => !p.client.destroyed).length,
+    mute: () => pairs.forEach((p) => (p.muted = true)),
+    close() {
+      pairs.forEach((p) => (p.client.destroy(), p.server.destroy()));
+      proxy.close();
+    },
+  };
+}
 
 describe("changesTriggerSql", () => {
   it("creates the sharded counters and one trigger per operation, idempotently", async () => {
@@ -169,15 +209,19 @@ describe("createMysqlListener, binlog mode", () => {
   });
 
   it("groups a burst of commits into one re-run per batch window", async () => {
-    const listener = binlog({ batch: 300 });
+    const batch = 500;
+    const listener = binlog({ batch });
     const reader = observe(listener, items);
     await reader.started();
     await sleep(200);
 
+    const start = performance.now();
     for (let i = 0; i < 20; i++) await app.query("INSERT INTO items (name) VALUES (?)", [`row ${i}`]);
-    await until(() => reader.runs() === 2);
-    await sleep(400);
-    expect(reader.runs()).toBe(2);
+    // One window in general, more when a busy machine takes longer to insert.
+    const windows = 1 + Math.floor((performance.now() - start) / batch);
+    await until(() => reader.runs() >= 2);
+    await sleep(batch + 300);
+    expect(reader.runs() - 1).toBeLessThanOrEqual(windows);
 
     await reader.stop();
   });
@@ -246,6 +290,68 @@ describe("createMysqlListener, binlog mode", () => {
     delete config.password; // the server is reachable again
     await until(() => reader.states.at(-1)?.status === "ready");
     await reader.stop();
+  });
+
+  it("a stream that goes silent is lost: error, new stream, re-run", async () => {
+    const network = await relay();
+    try {
+      const listener = binlog({
+        connection: { ...connection(), port: network.port },
+        heartbeat: { interval: 300, timeout: 500 },
+        reconnect: { minDelay: 50, maxDelay: 200 },
+      });
+      const reader = observe(listener, items);
+      await reader.started();
+      const opened = network.connections();
+      await sleep(1500);
+      expect(network.connections()).toBe(opened); // no write, but the server is there
+      expect(reader.runs()).toBe(1);
+
+      network.mute();
+      await app.query("INSERT INTO items (name) VALUES ('missed')");
+      await until(() => reader.states.some((s) => s.status === "error"));
+      expect(reader.states.find((s) => s.status === "error")).toMatchObject({ error: { message: "The MySQL binlog stream does not answer" } });
+      await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
+      await app.query("INSERT INTO items (name) VALUES ('after')");
+      await until(() => reader.runs() === 3);
+      await until(() => network.open() === opened); // the dead connections are closed
+      await reader.stop();
+    } finally {
+      network.close();
+    }
+  });
+
+  it("writes to other tables are a sign of life", async () => {
+    const listener = binlog({ heartbeat: { interval: 200, timeout: 500 } });
+    const reader = observe(listener, items);
+    await reader.started();
+    // More often than the interval: the server sends no heartbeat then.
+    for (let i = 0; i < 24; i++) {
+      await app.query("INSERT INTO other (v) VALUES ('x')");
+      await sleep(50);
+    }
+    expect(reader.states.some((s) => s.status === "error")).toBe(false);
+    expect(reader.runs()).toBe(1);
+    await reader.stop();
+  });
+
+  it("a stream that gets no answer while opening is retried", async () => {
+    const network = await relay();
+    try {
+      network.state.muteNew = true;
+      const listener = binlog({
+        connection: { ...connection(), port: network.port },
+        heartbeat: { timeout: 300 },
+        reconnect: { minDelay: 50, maxDelay: 200 },
+      });
+      const reader = observe(listener, items);
+      await until(() => reader.states.some((s) => s.status === "error"));
+      network.state.muteNew = false;
+      await until(() => reader.states.at(-1)?.status === "ready");
+      await reader.stop();
+    } finally {
+      network.close();
+    }
   });
 
   it("sends a connection error to the readers", async () => {
@@ -318,6 +424,122 @@ describe("createMysqlListener, triggers mode", () => {
     await app.query("INSERT INTO items (name) VALUES ('after')");
     await until(() => reader.runs() === 3);
     await reader.stop();
+  });
+
+  it("a read without an answer does not stop the polling", async () => {
+    let silent = false;
+    let held = 0;
+    const listener = triggers({
+      heartbeat: { timeout: 100 },
+      query: async (sql: string) => {
+        const [rows] = await app.query(sql);
+        if (silent) {
+          held++; // also a read already sent when the silence begins
+          await new Promise(() => {});
+        }
+        return rows as unknown[];
+      },
+    });
+    const reader = observe(listener, items);
+    await reader.started();
+    await sleep(150);
+    silent = true;
+    await until(() => held === 1);
+    await app.query("INSERT INTO items (name) VALUES ('missed')");
+    await until(() => reader.states.some((s) => s.status === "error"));
+    expect(reader.states.at(-1)).toMatchObject({ error: { message: "The MySQL server does not answer" } });
+    await sleep(1000);
+    // Each may hold a connection: 100, 200, 400 ms between them, not one per 50 ms interval.
+    expect(held).toBeLessThanOrEqual(5);
+    silent = false;
+    await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
+    await reader.stop();
+  });
+
+  it("readers that come and go do not add reads while the server is silent", () =>
+    onFakeClock(async (advance) => {
+      let reads = 0;
+      const listener = triggers({
+        heartbeat: { timeout: 500 },
+        query: () => {
+          reads++;
+          return new Promise(() => {});
+        },
+      });
+      const status = (reader: ReturnType<typeof observe>) => reader.states.at(-1)?.status;
+      let reader = observe(listener, items);
+      await advance(560); // the first reads are given up on: a pause of 500 ms at least
+      expect(status(reader)).toBe("error");
+      const before = reads;
+      for (let i = 0; i < 4; i++) {
+        await Promise.all([reader.stop(), advance(50)]);
+        reader = observe(listener, items);
+        await advance(10);
+        expect(status(reader)).toBe("error");
+      }
+      expect(reads).toBe(before);
+      await advance(2000);
+      expect(reads).toBeGreaterThan(before); // the pause ends
+      await Promise.all([reader.stop(), advance(50)]);
+    }));
+
+  it("the lost read of a reader that left does not disturb the others", () =>
+    onFakeClock(async (advance) => {
+      let reads = 0;
+      const listener = triggers({
+        heartbeat: { timeout: 300 },
+        query: async () => {
+          if (++reads === 1) await new Promise(() => {});
+          return [{ tbl: "items", version: 1 }];
+        },
+      });
+      const gone = observe(listener, items);
+      await advance(1);
+      expect(reads).toBe(1);
+      await Promise.all([gone.stop(), advance(50)]);
+      const reader = observe(listener, items);
+      await advance(200);
+      expect(reader.states.at(-1)?.status).toBe("ready");
+      const runs = reader.runs();
+      await advance(60); // the first read is given up on, 300 ms after it began
+      const before = reads;
+      await advance(200);
+      expect(reads - before).toBeGreaterThanOrEqual(3); // one per 50 ms: no pause
+      expect(reader.runs()).toBe(runs);
+      expect(reader.states.some((s) => s.status === "error")).toBe(false);
+      await Promise.all([reader.stop(), advance(50)]);
+    }));
+
+  it("the query of the README gives up dead connections, and recovers", async () => {
+    const network = await relay();
+    const pool = mysql.createPool({ ...connection(), port: network.port, connectionLimit: 2 });
+    try {
+      const listener = triggers({
+        query: async (sql: string) => {
+          const conn = await pool.getConnection();
+          try {
+            const [rows] = await conn.query({ sql, timeout: 200 });
+            conn.release();
+            return rows as unknown[];
+          } catch (err) {
+            conn.destroy();
+            throw err;
+          }
+        },
+      });
+      const reader = observe(listener, items);
+      await reader.started();
+      await sleep(150);
+      network.mute();
+      await app.query("INSERT INTO items (name) VALUES ('missed')");
+      await until(() => reader.states.some((s) => s.status === "error"));
+      await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
+      expect(network.open()).toBeLessThanOrEqual(2);
+      await reader.stop();
+    } finally {
+      pool.end().catch(() => {});
+      network.close();
+    }
   });
 
   it("reports a table without triggers", async () => {

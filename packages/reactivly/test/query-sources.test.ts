@@ -147,20 +147,42 @@ describe("a live query whose source is down", () => {
     expect(await watched.next()).toBe(2);
   });
 
-  it("failing during a run", async () => {
+  /** Runs that end when the test says so. */
+  function held(options?: Parameters<typeof createLiveQuery>[1]) {
     const source = createTestSource();
     const runs: (() => void)[] = [];
-    const query = createLiveQuery(() => (source.table("items")(), new Promise<number>((r) => runs.push(() => r(runs.length)))));
-    const watched = follow(() => query());
+    const query = createLiveQuery(
+      () => (source.table("items")(), new Promise<number>((r) => { const n = runs.length + 1; runs.push(() => r(n)); })),
+      options
+    );
+    return { source, runs, watched: follow(() => query()) };
+  }
+
+  it("failing during a run: the error comes at once, the value of that run is not given", async () => {
+    const { source, runs, watched } = held();
     await until(() => runs.length === 1);
     source.fail(new Error("down"));
-    await settle(10);
-    runs[0]!();
     await watched.nextState((s) => s.status === "error");
+    runs[0]!();
+    await settle(10);
+    expect(watched.states.some((s) => s.status === "ready")).toBe(false);
     source.recover();
     await until(() => runs.length === 2);
     runs[1]!();
     expect(await watched.next()).toBe(2);
-    expect(watched.states).toEqual([loading, ready(1), down(1), ready(2)]);
+  });
+
+  it("failing during a run, with retry: readers see values only", async () => {
+    const { source, runs, watched } = held({ retry: { minDelay: 5, maxDelay: 5 } });
+    await until(() => runs.length === 1);
+    source.fail(new Error("down"));
+    await settle(10);
+    runs[0]!();
+    expect(await watched.next()).toBe(1);
+    source.recover();
+    await until(() => runs.length === 2);
+    runs[1]!();
+    expect(await watched.next()).toBe(2);
+    expect(watched.states).toEqual([loading, ready(1), ready(2)]);
   });
 });

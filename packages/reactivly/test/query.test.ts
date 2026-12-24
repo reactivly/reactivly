@@ -363,10 +363,11 @@ describe("createLiveQuery", () => {
     });
 
     it("gives the error after `attempts` failures, and still recovers", async () => {
-      const { state, states, stop } = failing({ minDelay: 5, maxDelay: 10, attempts: 2 });
+      const { state, states, stop } = failing({ minDelay: 40, maxDelay: 40, attempts: 2 });
       state.fail = "down";
-      await until(() => states.at(-1)?.status === "error");
-      expect(state.runs).toHaveLength(3);
+      let runs = 0; // when the error came: the attempts go on
+      await until(() => states.at(-1)?.status === "error" && (runs ||= state.runs.length) > 0);
+      expect(runs).toBe(3);
       await until(() => state.runs.length > 4);
       state.fail = undefined;
       await until(() => states.at(-1)?.status === "ready");

@@ -126,6 +126,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         let last: { current: T } | undefined;
         let running = false;
         let dirty = false;
+        /** A source went down during the run: readers have the error, the next run decides. */
+        let sourceDown = false;
         let arming = false;
         let disposed = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -146,11 +148,16 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
               release = dispose;
               createReaction({
                 effect: () => run(),
-                // A source is down: run again, for the error to reach the query.
+                // A read that now throws (its source is down) is a change too: the query runs, and
+                // its readers get the error with the last value.
                 error: (error) => {
-                  if (error === keepDependencies) return;
-                  if (running) dirty = true;
-                  else run();
+                  if (error === keepDependencies || disposed) return;
+                  if (!running) return run();
+                  dirty = true;
+                  if (retries(error)) return; // readers keep the last value
+                  // Not after the run, which may take long, or never end.
+                  sourceDown = true;
+                  publish({ status: "error", error, value: last });
                 },
               })(reads);
             }),
@@ -183,6 +190,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           clearTimeout(timer);
           counters.runs++;
           running = true;
+          sourceDown = false;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
           let notReady: NotReadyError | undefined;
@@ -216,13 +224,13 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
               (value) => {
                 failures = 0;
                 last = { current: value };
-                publish({ status: "ready", value });
+                if (!sourceDown) publish({ status: "ready", value });
               },
               (error: unknown) => {
                 if (error instanceof NotReadyError) return void (notReady = error);
                 counters.errors++;
                 failures = retries(error) ? failures + 1 : 0;
-                if (failures === 0 || failures > attempts)
+                if (!sourceDown && (failures === 0 || failures > attempts))
                   publish({ status: "error", error, value: last });
               },
             )
