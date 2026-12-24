@@ -438,6 +438,30 @@ before. A change means "read your data again", not that a notification arrived.
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.
 
+#### Only the rows of one user, or one room
+
+With one notification per table, a message sent to one user re-runs the query of every user. Name a column, and only
+the readers of the values touched re-run:
+
+```ts
+// in a migration
+await client.query(notifyTriggerSql(messages, { by: messages.ownerId })); // or by: "owner_id"
+
+const inbox = createLiveQuery(async (user: string) => {
+  const table = listener.table(messages, { by: messages.ownerId, value: user })();
+  return db.select().from(table).where(eq(table.ownerId, user));
+});
+```
+
+- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. Without the triggers of that column, the query never re-runs.
+- An update that changes the column re-runs the readers of the old value and of the new one. `TRUNCATE` re-runs those of every value. A row whose column is `NULL` re-runs nobody.
+- A statement notifies once per distinct value, however many rows it touches. On 100,000 rows inserted at once, the triggers added about 0.2 s (100 values) to 0.4 s (100,000 values) to an insert of 0.25 s.
+- `value` is compared with what PostgreSQL writes for `column::text`: a `uuid` in lower case, for example.
+- Several columns can have their triggers, along with those of `notifyTriggerSql(table)`. A `by` trigger does not notify `listener.table(table)` alone.
+- A channel name is at most 63 bytes in PostgreSQL: longer ones are replaced by a hash, on both sides.
+
+Whether a user may read these rows is yours to check, in the procedure: take `user` from the session, not from the input.
+
 Notifications are grouped: the first one opens a `batch` window (default 10 ms) and each channel notified during it
 re-runs its readers once, at the end. A statement touching many rows, or a burst of writes, re-runs readers once.
 The window does not move, so a steady stream still refreshes every `batch` ms. `batch: 0` re-runs on every notification.

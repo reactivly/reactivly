@@ -55,6 +55,8 @@ export interface Channels {
   recover(): void;
   /** The channels read right now. */
   active(): string[];
+  /** Channels kept in memory: those of `active()`. */
+  readonly size: number;
   /** Forgets every reader (the source is closing). */
   clear(): void;
 }
@@ -113,6 +115,8 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             return () => {
               if (sinks.get(name) !== sink) return;
               sinks.delete(name);
+              // Forgotten with its last reader: there can be a channel per user.
+              accessors.delete(name);
               pending.delete(name); // for these readers: the next ones read fresh data
               Promise.resolve()
                 .then(() => hooks.stop(name))
@@ -131,10 +135,11 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       );
     });
 
-  const channel = (name: string): Accessor<number> => {
+  // Found again at each read: an accessor may be kept longer than its channel has readers.
+  const channel = (name: string): Accessor<number> => () => {
     let accessor = accessors.get(name);
     if (!accessor) accessors.set(name, (accessor = create(name)));
-    return accessor;
+    return accessor();
   };
 
   return {
@@ -155,11 +160,15 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.bump());
     },
     active: () => [...sinks.keys()],
+    get size() {
+      return accessors.size;
+    },
     clear: () => {
       clearTimeout(window);
       window = undefined;
       pending.clear();
       sinks.clear();
+      accessors.clear();
     },
   };
 }

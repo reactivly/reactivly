@@ -9,8 +9,10 @@ import {
   type TableRef,
 } from "../shared/tables.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
+import { anyChannel, byTriggerSql, valueChannel, type ColumnRef, type ColumnValue } from "./by.js";
 
 export type { ReconnectOptions, TableRef };
+export type { ColumnRef, ColumnValue };
 
 /** The subset of `pg.Client` the listener needs. */
 export interface ListenClient {
@@ -52,8 +54,13 @@ export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
 /**
  * SQL creating a trigger that runs `NOTIFY <table>_changes` after every
  * insert, update, delete or truncate on the table. Run it once, in a migration.
+ *
+ * With `by`, the triggers notify the values of that column only, for
+ * `listener.table(table, { by, value })`: the rows of one user, of one room. Several `by`, and the
+ * one without, live side by side.
  */
-export function notifyTriggerSql(table: TableRef): string {
+export function notifyTriggerSql(table: TableRef, options: { by?: ColumnRef } = {}): string {
+  if (options.by !== undefined) return byTriggerSql(table, options.by);
   const name = tableName(table);
   const channel = channelFor(table);
   const fn = quoteIdent(`${channel}_notify`);
@@ -81,6 +88,18 @@ export interface PgListener {
    * ```
    */
   table<T extends TableRef>(table: T): Accessor<T>;
+  /**
+   * The same, changing only when a row whose column `by` holds `value` changes (or held it, for an
+   * update). Needs the triggers of `notifyTriggerSql(table, { by })` with the same column.
+   *
+   * ```ts
+   * const inbox = createLiveQuery((user: string) => {
+   *   const table = listener.table(messages, { by: messages.ownerId, value: user })();
+   *   return db.select().from(table).where(eq(table.ownerId, user));
+   * });
+   * ```
+   */
+  table<T extends TableRef>(table: T, options: { by: ColumnRef; value: ColumnValue }): Accessor<T>;
   /** A raw channel, as a lazy accessor counting notifications. */
   channel(name: string): Accessor<number>;
   /** Closes the connection. */
@@ -193,7 +212,12 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   );
 
   return {
-    table: (table) => tableAccessor(table, channels.channel(channelFor(table))),
+    table: <T extends TableRef>(table: T, options?: { by: ColumnRef; value: ColumnValue }) => {
+      if (!options) return tableAccessor(table, channels.channel(channelFor(table)));
+      const one = channels.channel(valueChannel(table, options.by, options.value));
+      const any = channels.channel(anyChannel(table, options.by));
+      return tableAccessor(table, () => one() + any());
+    },
     channel: channels.channel,
     async close() {
       closed = true;
