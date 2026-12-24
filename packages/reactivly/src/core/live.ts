@@ -3,12 +3,12 @@ import {
   createErrorBoundary,
   createLoadingBoundary,
   createRoot,
-  deep,
   isPending,
-  snapshot,
 } from "@solidjs/signals";
 import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
+import { counters } from "./stats.js";
+import { read, track, updateRead } from "./stores.js";
 import { withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
@@ -40,20 +40,6 @@ const defaultFormatError = (error: unknown): LiveError => ({
   message: error instanceof Error ? error.message : String(error),
 });
 
-const isObject = (value: unknown): value is object =>
-  value !== null && typeof value === "object";
-
-/** Reads a value; stores and projections are read deeply, so every key is tracked. */
-function track<T>(fn: () => T): T {
-  const value = fn();
-  return isObject(value) ? deep(value) : value;
-}
-
-/** Tracked read, as a plain value safe to send (stores are snapshotted). */
-function read<T>(fn: () => T): T {
-  const value = track(fn);
-  return isObject(value) ? (snapshot(value) as T) : value;
-}
 
 /**
  * A deep copy of what is sent, or `undefined` if it cannot be copied (the next value is then
@@ -146,20 +132,22 @@ export async function* live<T>(
       ? { status: "ready", value: lastValue.value, refreshing: true }
       : { status: "loading" };
 
+  /** The first read happens at once, not in an update. */
+  let updating = false;
   const dispose = createRoot((dispose) => {
     const loading = createLoadingBoundary(
       (): LiveState<T> => {
         notLoaded = false;
         let value: T;
         try {
-          value = read(tracked);
+          value = read(tracked, updating);
         } catch (error) {
           // `fn` failed on the `undefined` of a live query not loaded yet (`.length`…).
           if (notLoaded) return waitingState();
           throw error;
         }
         if (notLoaded) return waitingState();
-        return { status: "ready", value, refreshing: isPending(() => track(tracked)) };
+        return { status: "ready", value, refreshing: isPending(() => track(tracked, updating)) };
       },
       (): LiveState<T> => ({ status: "loading" })
     );
@@ -168,12 +156,14 @@ export async function* live<T>(
       (error): LiveState<T> => ({ status: "error", error: formatError(error()) })
     );
     createEffect(view, (state) => {
+      updateRead(); // effects run after every read of the update
       if (state.status === "ready") lastValue = { value: state.value };
       if (state.status === "error" && lastValue) state = { ...state, value: lastValue.value };
       push(state);
     });
     return dispose;
   });
+  updating = true;
 
   // With `key`: the value the consumer has, the base of the next patch. Computed here, for
   // the states actually sent, since a slow consumer skips some. A copy: rows of a plain
@@ -201,6 +191,7 @@ export async function* live<T>(
     return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;
   };
 
+  counters.subscriptions++;
   try {
     while (!done) {
       if (!next) await new Promise<void>((resolve) => (wake = resolve));
@@ -217,6 +208,7 @@ export async function* live<T>(
       if (update) yield update;
     }
   } finally {
+    counters.subscriptions--;
     signal?.removeEventListener("abort", stop);
     dispose();
   }

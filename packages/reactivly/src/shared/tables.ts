@@ -23,10 +23,19 @@ export const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 export interface ChannelHooks {
   /**
    * Returns a promise when observing takes time: the readers re-run once it resolves, since
-   * they read their data before, and a change made in between was not notified.
+   * they read their data before, and a change made in between was not notified. `fail` gives
+   * them an error at once; a throw or a rejection does it a moment later.
    */
-  start(name: string): void | Promise<unknown>;
+  start(name: string, fail: (err: unknown) => void): void | Promise<unknown>;
   stop(name: string): void | Promise<unknown>;
+}
+
+/** What a database listener is doing. */
+export interface ListenerStats {
+  /** Tables and channels observed now. */
+  channels: number;
+  /** Times the source came back after a failure, since the listener was created. */
+  reconnects: number;
 }
 
 export interface ChannelsOptions {
@@ -55,6 +64,9 @@ export interface Channels {
   recover(): void;
   /** The channels read right now. */
   active(): string[];
+  stats(): ListenerStats;
+  /** Channels kept in memory: those of `active()`. */
+  readonly size: number;
   /** Forgets every reader (the source is closing). */
   clear(): void;
 }
@@ -71,6 +83,13 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   const accessors = new Map<string, Accessor<number>>();
   const pending = new Set<string>();
   let window: ReturnType<typeof setTimeout> | undefined;
+  let reconnects = 0;
+  /** The source failed, and nothing worked since. */
+  let down = false;
+  const cameBack = () => {
+    if (down) reconnects++;
+    down = false;
+  };
 
   const flushPending = () => {
     window = undefined;
@@ -98,21 +117,28 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             next(state);
             const sink = {
               bump: () => next((state = { version: state.version + 1 })),
-              fail: (err: unknown) => next((state = { version: state.version, error: { value: err } })),
+              fail: (err: unknown) => {
+                down = true;
+                next((state = { version: state.version, error: { value: err } }));
+              },
             };
             sinks.set(name, sink);
             Promise.resolve()
               .then(async () => {
-                const starting = hooks.start(name);
+                const starting = hooks.start(name, sink.fail);
                 if (!starting) return;
                 await starting;
                 // Not after a failure meanwhile: the readers keep the error until the source recovers.
-                if (sinks.get(name) === sink && !state.error) notify(name);
+                if (sinks.get(name) !== sink || state.error) return;
+                cameBack(); // by itself, when the readers of the failure all left
+                notify(name);
               })
               .catch((err: unknown) => sink.fail(err));
             return () => {
               if (sinks.get(name) !== sink) return;
               sinks.delete(name);
+              // Forgotten with its last reader: there can be a channel per user.
+              accessors.delete(name);
               pending.delete(name); // for these readers: the next ones read fresh data
               Promise.resolve()
                 .then(() => hooks.stop(name))
@@ -131,16 +157,18 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       );
     });
 
-  const channel = (name: string): Accessor<number> => {
+  // Found again at each read: an accessor may be kept longer than its channel has readers.
+  const channel = (name: string): Accessor<number> => () => {
     let accessor = accessors.get(name);
     if (!accessor) accessors.set(name, (accessor = create(name)));
-    return accessor;
+    return accessor();
   };
 
   return {
     channel,
     notify,
     fail: (err) => {
+      down = true;
       // Notifications batched before the failure must not clear it: only later ones, or recover().
       clearTimeout(window);
       window = undefined;
@@ -148,6 +176,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.fail(err));
     },
     recover: () => {
+      cameBack();
       // Pending batched notifications are covered by this re-run.
       clearTimeout(window);
       window = undefined;
@@ -155,11 +184,16 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.bump());
     },
     active: () => [...sinks.keys()],
+    stats: () => ({ channels: sinks.size, reconnects }),
+    get size() {
+      return accessors.size;
+    },
     clear: () => {
       clearTimeout(window);
       window = undefined;
       pending.clear();
       sinks.clear();
+      accessors.clear();
     },
   };
 }

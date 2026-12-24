@@ -157,6 +157,33 @@ type LiveState<T> =
 Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
 `experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
 
+#### One connection for the page
+
+`createLiveClient` follows live procedures over one connection shared by the whole page, with any
+transport: it applies the updates, and starts a subscription again when it ends.
+
+```ts
+import { createLiveClient, type LiveState } from "@reactivly/core/client";
+
+export const feed = createLiveClient({
+  connect: () => {
+    const socket = createWSClient({ url, connectionParams: async () => ({ token: await token() }) });
+    return { socket, api: createTRPCClient<AppRouter>({ links: [wsLink({ client: socket })] }) };
+  },
+  close: ({ socket }) => socket.close(),
+});
+
+const stop = feed.follow(
+  ({ api }, on) => api.posts.subscribe(undefined, on),
+  (state: LiveState<Post[]>) => render(state),
+);
+feed.restart(); // the account changed
+```
+
+tRPC resumes what a network cut interrupted, but not a subscription the server refused or ended:
+this does, on the same connection. When the server reads the token as the connection opens, as here,
+an expired one is only replaced by a new connection: call `feed.restart()`. In React: `useEffect(() => feed.follow(start, setState), [])`.
+
 #### Large lists: send patches
 
 Give `live` the key of the rows and a list is sent whole once, then as patches of what the client
@@ -246,14 +273,19 @@ content as what the client already has is not sent again, even as a new array.
 
 Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
-- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots.
+- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
 - `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
 - `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
 - `options.partial`: with `key`, sends only the properties that changed in a row (`changed`, below). Off by default. Clients need `@reactivly/core` 0.5 or later.
 
-A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
-states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
+transport waits for its client: tRPC over SSE does. **Over WebSocket, neither tRPC nor oRPC waits**: every state is
+sent, and what a stuck client does not read piles up in the server's memory. Cut it with
+[`dropSlowClients`](#dropslowclientsclients-options--reactivlycore).
+
+Identical consecutive states are not sent twice. An error keeps the stream open: it recovers on the next change of a
+dependency.
 
 #### Patches (`key`)
 
@@ -288,13 +320,40 @@ The client side of patches, for any runtime and transport, with no dependency (n
 - `applyPatch(list, patch)`: applies one `LivePatch` to a list.
 - The protocol types (`LiveState`, `LiveUpdate`, `LivePatch`…) are exported too.
 
+### `createLiveClient(options)` — `@reactivly/core/client`
+
+- `connect(lost)`: opens the connection shared by every subscription, when the first one starts. What it returns is given to each of them. Call `lost()` when the connection is gone, for a transport that does not reconnect by itself (a bare `WebSocket` with oRPC); tRPC's WebSocket client reconnects.
+- `close(connection)`: called `idle` ms (default 5000) after the last subscription stops, and by `restart()` and `close()`.
+- `retry: { minDelay, maxDelay, when }`: a subscription that ends starts again after 1 s, then twice longer each time up to 30 s, with jitter. `when(error)` returning `false` gives up, until `restart()`.
+
+The client:
+
+- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`): the compiler checks it against the procedure.
+- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same.
+- `restart()`: a new connection for everything, e.g. for another account. Values are forgotten (`loading`), late answers to the previous subscriptions are ignored.
+- `close()`: stops everything.
+
+While tRPC reconnects by itself after a cut, the last state stays: use the `onClose` and `onOpen` of `createWSClient` to show it.
+
+```ts
+// oRPC, with a bare WebSocket
+createLiveClient({
+  connect: (lost) => {
+    const socket = new WebSocket(url);
+    socket.addEventListener("close", lost);
+    return { socket, api: createORPCClient<RouterClient<typeof router>>(new RPCLink({ websocket: socket })) };
+  },
+  close: ({ socket }) => socket.close(),
+});
+```
+
 ### `useLiveState()` — `@reactivly/core/react`
 
 `const [state, onData] = useLiveState<T>()`: `state` is the `LiveState<T>` (or `undefined` before the first update),
 `onData` applies one update; pass it as the subscription's `onData`. Updates are applied in order with `useReducer`,
 even when React renders several at once. Needs `react` 18 or 19.
 
-### `createLiveQuery(fn)` — `@reactivly/core`
+### `createLiveQuery(fn, options?)` — `@reactivly/core`
 
 A query shared by every reader, declared **at module level** and read like a signal:
 `postsByLength(5)` returns the latest value of the query for `5`.
@@ -303,16 +362,80 @@ A query shared by every reader, declared **at module level** and read like a sig
 - **One query per value of the arguments**, shared by all its readers: 10,000 clients over 20 filter values make 20 queries per write. Arguments are compared by content: numbers, strings, booleans, `null`, arrays, plain objects.
 - **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
 - A query runs while someone reads it, and is released after its last reader leaves.
+- It can read a file (`watchFile`), an async memo or another live query: it waits for their first value. An `async` function is then called twice, the first time up to that read.
+- When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
+- `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
-The ESLint plugin catches it when you write it:
+```ts
+const ranking = createLiveQuery(readRanking, {
+  retry: { when: (error) => !(error instanceof Refused) }, // or `true`
+});
+```
+
+With `retry`, readers keep the last value (or stay `loading`) while the query is tried again: after `minDelay` (250 ms),
+then twice longer each time up to `maxDelay` (10 s), with jitter. A change of what the query read runs it at once.
+`when(error)` tells a passing failure from a final refusal: `false` gives the error to the readers, without retrying.
+It sees every error: log them there. `attempts: 5` also gives readers the error after 5 failures in a row, for an
+outage that lasts; the attempts go on.
+
+For a result that changes without a notification (time passing, another service), read a signal that a timer sets:
+
+```ts
+const [tick, setTick] = createSignal(0);
+setInterval(() => setTick((n) => n + 1), 30_000).unref();
+
+const online = createLiveQuery(async () => {
+  tick(); // before the first await: the query runs again every 30 s, while someone reads it
+  return readOnlineUsers();
+});
+```
+
+The ESLint plugin catches a query declared in a session when you write it:
 
 ```js
 // eslint.config.js
 import reactivly from "@reactivly/core/eslint";
-export default [reactivly.configs.recommended]; // reactivly/live-query-at-module-level
+export default [reactivly.configs.recommended];
 ```
+
+| Rule | In `recommended` | Reports |
+|---|---|---|
+| `reactivly/live-query-at-module-level` | error | `createLiveQuery` called inside a function |
+| `reactivly/no-read-after-await` | warning | a signal read after an `await` in a live query, an async memo or a projection: its changes do not re-run it |
+
+`no-read-after-await` knows the accessors declared in the file (`createSignal`, `createMemo`, `createLiveQuery`,
+`watchFile`, `listener.table()`, `listener.channel()`) and any name ending with `$`. Name the others, imported from
+another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
+`eslint-plugin-solid` makes the same check; it does not know live queries.
+
+### `liveStats()` — `@reactivly/core`
+
+What the process is doing, for a health route or a metrics timer. Reading it costs nothing.
+
+```ts
+liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3 }
+listener.stats();  // { channels: 12, reconnects: 1 }
+```
+
+- `subscriptions`: `live()` streams open now. `queries`: live queries read now, one per value of the arguments.
+- `runs`, `errors`, `retries`: runs of live queries since the start, those that failed, and those made by `retry`.
+- `listener.stats()` (Postgres, MySQL, SQLite): tables and channels observed now, and how many times the source came back after a failure.
+
+### `dropSlowClients(clients, options?)` — `@reactivly/core`
+
+Closes the WebSocket connections whose client does not read what it is sent. The client reconnects, and starts from a
+fresh whole state. Returns a function that stops the checks.
+
+```ts
+const wss = new WebSocketServer({ server });
+dropSlowClients(wss.clients); // any iterable of { bufferedAmount, terminate() }, read at each check
+```
+
+- `max`: bytes a client may leave waiting (default 512 KB).
+- `grace`: how long it may stay above `max` without its queue going down, in ms (default 5000). On a slow network a first list larger than `max` takes time: raise `grace` if yours are several MB.
+- `interval`: time between two checks, in ms (default 1000).
 
 ### `createSessions(create, options?)` — `@reactivly/core`
 
@@ -340,6 +463,31 @@ before. A change means "read your data again", not that a notification arrived.
 
 The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
 in a migration. `channelFor(table)` gives the channel name.
+
+#### Only the rows of one user, or one room
+
+With one notification per table, a message sent to one user re-runs the query of every user. Name a column, and only
+the readers of the values touched re-run:
+
+```ts
+// in a migration
+await client.query(notifyTriggerSql(messages, { by: messages.ownerId })); // or by: "owner_id"
+
+const inbox = createLiveQuery(async (user: string) => {
+  const table = listener.table(messages, { by: messages.ownerId, value: user })();
+  return db.select().from(table).where(eq(table.ownerId, user));
+});
+```
+
+- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. Without the triggers of that column, the query never re-runs.
+- An update that changes the column re-runs the readers of the old value and of the new one. `TRUNCATE` re-runs those of every value. A row whose column is `NULL` re-runs nobody.
+- A statement notifies once per distinct value, however many rows it touches. On 100,000 rows inserted at once, the triggers added about 0.2 s (100 values) to 0.4 s (100,000 values) to an insert of 0.25 s.
+- `value` is compared with what PostgreSQL writes for `column::text`: a `uuid` in lower case, for example.
+- Several columns can have their triggers, along with those of `notifyTriggerSql(table)`. A `by` trigger does not notify `listener.table(table)` alone.
+- The value is in the name of the channel. PostgreSQL has no permission on channels: any role connected to the database can listen to one it can name, and learn when the rows of that value change (never their content).
+- A channel name is at most 63 bytes in PostgreSQL: longer ones are replaced by a hash, on both sides.
+
+Whether a user may read these rows is yours to check, in the procedure: take `user` from the session, not from the input.
 
 Notifications are grouped: the first one opens a `batch` window (default 10 ms) and each channel notified during it
 re-runs its readers once, at the end. A statement touching many rows, or a burst of writes, re-runs readers once.
@@ -454,7 +602,10 @@ Everything else is plain Solid:
 | Need | Pattern |
 |---|---|
 | Global state | `createSignal` / `createStore` at module level |
+| Clients that stop reading, over WebSocket | `dropSlowClients(wss.clients)` |
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
+| A result that changes with time | A signal set by a timer ([`createLiveQuery`](#createlivequeryfn-options--reactivlycore)) |
+| A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
 | Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |
@@ -465,13 +616,61 @@ Everything else is plain Solid:
 | Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
 | Rows change often and little (positions, counters) | `live(fn, { signal, key: "id", partial: true })` |
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
+| Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
 
+### Reading a value right after writing it
+
+Solid groups writes: they apply together, a microtask later. Until then, a read gives the previous value.
+
+```ts
+const [round, setRound] = createSignal(1);
+setRound(2);
+round();                              // 1: not applied yet
+```
+
+Three ways, all from Solid:
+
+```ts
+const next = setRound((n) => n + 1);  // the setter returns the new value, and the updater
+                                      // starts from the last write: enough most of the time
+import { flush } from "@solidjs/signals";
+flush(() => setRound(5));             // applies now: signals, stores and memos are up to date after it
+round();                              // 5
+```
+
+Use `flush(() => …)` in a mutation or a socket handler, around all its writes at once: subscribers get one update.
+Inside an effect it does not help, since a flush is already going on: use the value the setter returned.
+
 ### Two rules from Solid
 
-1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works.
+1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works. The ESLint rule `reactivly/no-read-after-await` reports them.
 2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
+
+## Testing your live queries
+
+`@reactivly/core/testing` replaces the database: a source triggered by hand, and a way to wait for the next value.
+It works with any test runner.
+
+```ts
+import { createTestSource, watchLive } from "@reactivly/core/testing";
+
+const source = createTestSource();             // in place of createPgListener(…), or of MySQL and SQLite
+const posts = watchLive(() => postsByLength(5));
+expect(await posts.next()).toEqual([]);
+
+rows.push({ id: 1, name: "a long name" });     // your fake data
+source.change(items);                          // what reads the table runs again
+expect(await posts.next()).toHaveLength(1);    // rejects after 1 s without a new value
+await posts.stop();
+```
+
+- `source`: `table()` and `channel()` as a listener has them, then `change(table)`, `change(table, { by, value })`, `notify(channel)`, `fail(error)` and `recover()`.
+- `watchLive(read, { timeout })` takes a reactive read, or the stream of a procedure (`await caller.posts()` with a tRPC caller, patches applied). `next(match?)` gives each value once, in order; `nextState(match?)` does the same for loading and error states; `states` holds them all.
+- A stream waiting for its next value stops with its own signal: give one to your caller (`createCaller(ctx, { signal })`).
+
+To test the triggers themselves, use a real database: [`embedded-postgres`](https://www.npmjs.com/package/embedded-postgres) starts one without Docker.
 
 ## Under load
 
@@ -496,8 +695,9 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/eslint` | — (an ESLint plugin, imports nothing) |
 | `@reactivly/core/client` | — (browser or any runtime: no Node, no Solid) |
 | `@reactivly/core/react` | `react` |
+| `@reactivly/core/testing` | `@solidjs/signals` (for your tests only) |
 
-`pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react`, which builds on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.
+`pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react` and `testing`, which build on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.
 
 ## Examples
 
@@ -518,7 +718,7 @@ The repository uses pnpm 12 (pinned in `packageManager`; Corepack or any recent 
 pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
-pnpm test            # Solid contract tests, live, sessions, pg, sqlite, mysql and fs (downloads MySQL once)
+pnpm test            # every test: real sockets, SQLite files, embedded Postgres and MySQL (downloaded once)
 pnpm --filter @reactivly/bench load   # load test, see bench/README.md
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```

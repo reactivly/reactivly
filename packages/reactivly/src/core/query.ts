@@ -4,11 +4,13 @@ import {
   createRoot,
   createSignal,
   getOwner,
+  NotReadyError,
   onCleanup,
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
-import { insideLive, reportWaiting } from "./waiting.js";
+import { counters } from "./stats.js";
+import { insideLive, reportWaiting, withWaiting } from "./waiting.js";
 
 /** What a live query can take as arguments: values compared by content. */
 export type LiveQueryKey =
@@ -23,6 +25,31 @@ export type LiveQueryKey =
 
 /** A live query: call it with its arguments to read its latest value. */
 export type LiveQuery<A extends LiveQueryKey[], T> = (...args: A) => T;
+
+export interface LiveQueryRetry {
+  /** First delay before running again, in ms. Defaults to 250. */
+  minDelay?: number;
+  /** The delay doubles at each failure in a row, up to this, in ms. Defaults to 10 000. */
+  maxDelay?: number;
+  /**
+   * After this many failures in a row, the readers get the error, and the attempts go on.
+   * Never by default: they keep the last value, or stay loading, until an attempt succeeds.
+   */
+  attempts?: number;
+  /**
+   * Called with every error. `false` for a final refusal (not allowed, not found): the readers get
+   * it at once, and the query waits for the next change. Every error is retried by default.
+   */
+  when?: (error: unknown) => boolean;
+}
+
+export interface LiveQueryOptions {
+  /**
+   * Runs a failed query again while someone reads it, later and later: its readers keep the last
+   * value instead of getting the error. A change of what it read runs it at once. Off by default.
+   */
+  retry?: boolean | LiveQueryRetry;
+}
 
 type State<T> =
   | { status: "loading" }
@@ -58,6 +85,7 @@ interface Member<T> {
  */
 export function createLiveQuery<A extends LiveQueryKey[], T>(
   fn: (...args: A) => Promise<T> | T,
+  options: LiveQueryOptions = {},
 ): LiveQuery<A, T> {
   if (getOwner())
     throw new Error(
@@ -65,6 +93,18 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
+  const retry = options.retry === true ? {} : options.retry || undefined;
+  const { minDelay = 250, maxDelay = 10_000, attempts = Infinity } = retry ?? {};
+  const retries = (error: unknown): boolean => {
+    try {
+      return retry !== undefined && (retry.when?.(error) ?? true);
+    } catch {
+      return false; // `when` itself fails: the readers get the error of the query
+    }
+  };
+
+  // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
+  const call = (args: A) => withWaiting(undefined, () => fn(...args));
 
   const create = (key: string, args: A): Member<T> =>
     // Owned by no reader: a member outlives the reader that created it, until it has none.
@@ -90,6 +130,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         let sourceDown = false;
         let arming = false;
         let disposed = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let failures = 0; // in a row, among those retried
 
         const publish = (next: State<T>) => {
           if (!disposed) setState(next);
@@ -111,8 +153,10 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 error: (error) => {
                   if (error === keepDependencies || disposed) return;
                   if (!running) return run();
+                  dirty = true;
+                  if (retries(error)) return; // readers keep the last value
                   // Not after the run, which may take long, or never end.
-                  dirty = sourceDown = true;
+                  sourceDown = true;
                   publish({ status: "error", error, value: last });
                 },
               })(reads);
@@ -120,11 +164,36 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           );
           previous?.();
         };
+        // Something the query reads has no value yet (a file being read, an async memo, another live
+        // query): runs again when it has one, or at the first change of the rest.
+        const wait = (notReady: NotReadyError) => {
+          let waiting = true;
+          const wake = () => {
+            if (!waiting) return;
+            waiting = false;
+            queueMicrotask(() => !disposed && !running && run());
+          };
+          let first = true;
+          track(() => {
+            if (!first) {
+              wake();
+              throw keepDependencies; // observed until the next run reads it: it would start over
+            }
+            first = false;
+            // What an async function threw is only known once its reads are over: read again, for
+            // Solid to suspend this pass on them.
+            void (async () => call(args))().then(wake, (error) => error instanceof NotReadyError || wake());
+            throw notReady;
+          });
+        };
         function run() {
+          clearTimeout(timer);
+          counters.runs++;
           running = true;
           sourceDown = false;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
+          let notReady: NotReadyError | undefined;
           arming = true;
           try {
             // Solid re-runs this once when a read changes, before the reaction: only the arming
@@ -139,7 +208,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 throw keepDependencies;
               }
               try {
-                result = fn(...args);
+                result = call(args);
               } catch (error) {
                 thrown = { error };
               }
@@ -153,23 +222,40 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           void settled
             .then(
               (value) => {
+                failures = 0;
                 last = { current: value };
                 if (!sourceDown) publish({ status: "ready", value });
               },
               (error: unknown) => {
-                if (!sourceDown) publish({ status: "error", error, value: last });
+                if (error instanceof NotReadyError) return void (notReady = error);
+                counters.errors++;
+                failures = retries(error) ? failures + 1 : 0;
+                if (!sourceDown && (failures === 0 || failures >= attempts))
+                  publish({ status: "error", error, value: last });
               },
             )
             .finally(() => {
               running = false;
-              if (dirty && !disposed) {
+              if (disposed) return;
+              if (dirty) {
                 dirty = false;
                 run();
+              } else if (notReady) wait(notReady);
+              else if (failures > 0) {
+                // ±25%: the queries that failed together do not all run at the same instant.
+                const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
+                timer = setTimeout(() => {
+                  counters.retries++;
+                  run();
+                }, delay * (0.75 + Math.random() * 0.5));
               }
             });
         }
+        counters.queries++;
         onCleanup(() => {
+          counters.queries--;
           disposed = true;
+          clearTimeout(timer);
           members.delete(key);
         });
 

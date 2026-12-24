@@ -11,8 +11,11 @@
 
 let current: (() => void) | undefined;
 
-/** Runs `fn`, calling `onWaiting` if it reads a live query that has no value yet. */
-export function withWaiting<T>(onWaiting: () => void, fn: () => T): T {
+/**
+ * Runs `fn`, calling `onWaiting` if it reads a live query that has no value yet. `undefined`: `fn`
+ * is not read by `live()`, whatever is around it.
+ */
+export function withWaiting<T>(onWaiting: (() => void) | undefined, fn: () => T): T {
   const previous = current;
   current = onWaiting;
   try {

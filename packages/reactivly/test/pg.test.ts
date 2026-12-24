@@ -181,6 +181,28 @@ describe("createPgListener", () => {
     expect(client.connects).toBe(1); // a client instance cannot reconnect
   });
 
+  it("counts the reconnection of a reader that comes after the others left", async () => {
+    const pool = clients();
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: { minDelay: 10_000, maxDelay: 10_000 } });
+    const a = observeChannel(listener.channel("a"));
+    await settle();
+    expect(listener.stats().reconnects).toBe(0);
+    pool.last().fail(new Error("connection lost"));
+    await settle();
+    await a.stop(); // cancels the reconnection
+    await settle();
+    const b = observeChannel(listener.channel("b"));
+    await settle();
+    expect(pool.made).toHaveLength(2);
+    expect(listener.stats()).toEqual({ channels: 1, reconnects: 1 });
+    const c = observeChannel(listener.channel("c"));
+    await settle();
+    expect(listener.stats()).toEqual({ channels: 2, reconnects: 1 });
+    await b.stop();
+    await c.stop();
+    await listener.close();
+  });
+
   it("reconnects: LISTEN again on a new client, then every reader re-runs", async () => {
     const pool = clients();
     const listener = createPgListener({ client: pool.make, batch: 0, reconnect: fast });
@@ -212,6 +234,7 @@ describe("createPgListener", () => {
     await settle(60);
     expect(pool.made).toHaveLength(3);
     expect(a.last()).toEqual({ status: "ready", value: 3, refreshing: false });
+    expect(listener.stats()).toEqual({ channels: 2, reconnects: 2 });
 
     await a.stop();
     await b.stop();

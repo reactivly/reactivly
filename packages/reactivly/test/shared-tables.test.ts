@@ -67,6 +67,43 @@ describe("createChannels", () => {
     await c.stop();
   });
 
+  it("forgets a channel after its last reader, and an accessor kept meanwhile still works", async () => {
+    const { calls, channels } = setup();
+    const kept = channels.channel("user:0");
+    for (let i = 0; i < 50; i++) await observe(channels.channel(`user:${i}`)).stop();
+    channels.channel("never read");
+    channels.channel("read once, outside")();
+    await settle();
+    expect(channels.size).toBe(0);
+    calls.length = 0;
+    const a = observe(kept);
+    const b = observe(channels.channel("user:0")); // the same channel for both
+    await settle();
+    channels.notify("user:0");
+    await settle();
+    for (const r of [a, b]) expect(r.states.at(-1)).toMatchObject({ status: "ready", value: 1 });
+    expect(calls).toEqual(["start user:0"]);
+    await a.stop();
+    await b.stop();
+    expect(channels.size).toBe(0);
+  });
+
+  it("keeps the channel of a reader that leaves while another comes", async () => {
+    const { channels } = setup();
+    const a = observe(channels.channel("x"));
+    await settle();
+    const stopping = a.stop();
+    const b = observe(channels.channel("x"));
+    await stopping;
+    await settle();
+    channels.notify("x");
+    await settle();
+    expect(channels.active()).toEqual(["x"]);
+    expect(b.states.at(-1)).toMatchObject({ value: 1 });
+    await b.stop();
+    expect(channels.size).toBe(0);
+  });
+
   it("notify() re-runs readers of that channel only, and is ignored without readers", async () => {
     const { channels } = setup();
     channels.notify("items"); // nobody reads it: no-op

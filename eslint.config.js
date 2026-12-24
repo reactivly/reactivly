@@ -64,6 +64,14 @@ export default tseslint.config(
     ]),
   },
   {
+    // Test tools: the core, the client and the adapters' shared code, but no adapter, no test runner.
+    files: ["packages/reactivly/src/testing/**/*.ts"],
+    rules: restrict([
+      { group: ["../pg", "../pg/**", "../fs", "../fs/**", "../sqlite", "../sqlite/**", "../mysql", "../mysql/**", "../eslint", "../eslint/**", "../react", "../react/**", "../vue", "../vue/**", "../core/**"], message: "Test tools only use the entry, the client and the shared code." },
+      { group: [...NODE, "pg", "react", "vue", "drizzle-orm", "drizzle-orm/*", "vitest", "@vlasky/zongji"], message: "@reactivly/core/testing only needs Solid." },
+    ]),
+  },
+  {
     // The ESLint plugin: loaded by ESLint, it imports nothing at all.
     files: ["packages/reactivly/src/eslint/**/*.ts"],
     rules: restrict([
@@ -76,7 +84,7 @@ export default tseslint.config(
     files: ["packages/reactivly/src/client/**/*.ts"],
     rules: restrict([
       { group: ["../core", "../core/**", "../index", "../index.js"], allowTypeImports: true, message: "Client sub-paths may only import types from the core." },
-      { group: ["*", "../*", "../**", "!../core", "!../core/**", "!../index", "!../index.js"], message: "@reactivly/core/client has no dependency and imports no other sub-path." },
+      { regex: "^(?!\\./|\\.\\./core/|\\.\\./index(\\.js)?$)", message: "@reactivly/core/client has no dependency and imports no other sub-path." },
     ]),
   },
   {

@@ -29,3 +29,86 @@ describe("reactivly/live-query-at-module-level", () => {
     expect(lint(`const f = () => createLiveQuery(1);`)).toEqual([]);
   });
 });
+
+describe("reactivly/no-read-after-await", () => {
+  const head = `import { createLiveQuery, live } from "@reactivly/core";
+    import { createMemo, createSignal, untrack } from "@solidjs/signals";
+    import { posts$, helper } from "./state";
+    const items = listener.table(table);
+    const [min, setMin] = createSignal(0);
+    const other = createLiveQuery(async (id) => id);
+  `;
+  const messages = (code: string, options?: unknown) =>
+    new Linter({ configType: "flat" })
+      .verify(head + code, [
+        { languageOptions: { ecmaVersion: "latest", sourceType: "module" } },
+        reactivly.configs.recommended as Linter.Config,
+        ...(options ? [{ rules: { "reactivly/no-read-after-await": ["warn", options] } } as Linter.Config] : []),
+      ])
+      .map((m) => (m.ruleId === "reactivly/no-read-after-await" && m.severity === 1 ? /'(.+?)'/.exec(m.message)![1] : m.message));
+
+  it.each([
+    ["a signal", `createLiveQuery(async () => { await db(); return min(); });`, ["min"]],
+    ["a table", `createLiveQuery(async () => { const a = await db(); return db(items(), a); });`, ["items"]],
+    ["an imported table", `createLiveQuery(async () => { await db(); return posts$(); });`, ["posts$"]],
+    ["another live query", `createLiveQuery(async () => { await db(); return other(3); });`, ["other"]],
+    ["a channel read in place", "createLiveQuery(async (u) => { await db(); listener.channel(`c:${u}`)(); });", ["channel(…)"]],
+    ["a memo", `createMemo(async () => { await db(); return min(); });`, ["min"]],
+    ["in the callback of an array method", `createLiveQuery(async () => (await db()).filter((r) => r.n > min()));`, ["min"]],
+    ["an argument after an inner await", `createLiveQuery(async () => run(await db(), min()));`, ["min"]],
+    ["after a for await", `createLiveQuery(async () => { for await (const x of db()) min(); });`, ["min"]],
+    ["what a for await goes through, after an await in it", `createLiveQuery(async () => { for await (const x of other(await db())) helper(x); });`, ["other"]],
+    ["in reduceRight and findLastIndex", `createLiveQuery(async () => { await db(); [1].reduceRight(() => min()); [1].findLastIndex(() => posts$()); });`, ["min", "posts$"]],
+    ["a case reached through another", `createLiveQuery(async (a) => { switch (a) { case 1: await db(); case 2: helper(); case 3: min(); break; } });`, ["min"]],
+    ["after a switch", `createLiveQuery(async (a) => { switch (a) { case 1: await db(); break; } min(); });`, ["min"]],
+    ["after a catch that goes on", `createLiveQuery(async (a) => { try { if (a) { await db(); return 1; } } catch {} return min(); });`, ["min"]],
+    ["a default value of a for await", `createLiveQuery(async () => { for await (const { value = min() } of [{}]) helper(value); });`, ["min"]],
+    ["another value at each turn of a loop", `createLiveQuery(async () => { for (const id of ids) { other(id); await db(); } });`, ["other"]],
+    ["another channel at each turn", "createLiveQuery(async () => { for (let i = 0; i < 2; i++) { const n = i; listener.channel(`c:${n}`)(); await db(); } });", ["channel(…)"]],
+    ["a loop that goes on after a failure", `createLiveQuery(async () => { for (const id of ids) { try { other(id); if (id) return await db(); } catch {} } });`, ["other"]],
+    ["after an if", `createLiveQuery(async (a) => { if (a) await db(); return min(); });`, ["min"]],
+    ["in a finally, after a branch that returned", `createLiveQuery(async (a) => { try { if (a) { await db(); return 1; } } finally { min(); } });`, ["min"]],
+    ["in a catch", `createLiveQuery(async (a) => { try { if (a) { await db(); throw 1; } } catch { min(); } });`, ["min"]],
+    ["called with what an await gives", `createLiveQuery(async () => other(await db()));`, ["other"]],
+    ["a channel named by an await", `createLiveQuery(async () => listener.channel(await db())());`, ["channel(…)"]],
+    ["after the await of an async callback, in it", `createLiveQuery(async () => Promise.all(ids.map(async (id) => { await db(id); return min(); })));`, ["min"]],
+    ["declared below", `createLiveQuery(async () => { await db(); return late(); }); const late = createMemo(() => 1);`, ["late"]],
+  ])("reports %s", (_, code, expected) => {
+    expect(messages(code)).toEqual(expected);
+  });
+
+  it.each([
+    ["reads before the await", `createLiveQuery(async () => { const m = min(); return await db(items(), m); });`],
+    ["what the await waits for", `createLiveQuery(async () => (await db(min())).length);`],
+    ["the other branch", `createLiveQuery(async (a) => { if (a) { return (await db()).x; } else { return min(); } });`],
+    ["the other branch of a ternary", `createLiveQuery(async (a) => a ? await db() : min());`],
+    ["a branch that returned", `createLiveQuery(async (a) => { if (a) { await db(); return 1; } return min(); });`],
+    ["after an async callback that waits", `createLiveQuery(async () => { const jobs = ids.map(async (id) => { await db(id); }); const m = min(); return [m, await Promise.all(jobs)]; });`],
+    ["another variable of the same name", `createLiveQuery(async () => { const min = () => 1; await db(); return min(); });`],
+    ["a parameter of the same name", `createLiveQuery(async (min) => { await db(); return min(); });`],
+    ["a primitive of the same name", `function f(createMemo) { createMemo(async () => { await db(); return min(); }); }`],
+    ["an accessor called by the argument of an await", `createLiveQuery(async () => await db(other(min())));`],
+    ["the start of a try, read before", `createLiveQuery(async () => { try { min(); await db(); } finally { helper(); } });`],
+    ["what a for await goes through", `createLiveQuery(async () => { for await (const x of min()) helper(x); });`],
+    ["a case after a break", `createLiveQuery(async (a) => { switch (a) { case 1: await db(); break; case 2: return min(); } });`],
+    ["a case after a return", `createLiveQuery(async (a) => { switch (a) { case 1: { return await db(); } default: return min(); } });`],
+    ["after a try that returned, whose catch does too", `createLiveQuery(async (a) => { if (a) { try { return await db(); } catch { return 1; } } return min(); });`],
+    ["the same signal at each turn of a loop: the first one tracks it", `createLiveQuery(async () => { for (let i = 0; i < 2; i++) { min(); await db(); } });`],
+    ["the same arguments at each turn", `createLiveQuery(async (a) => { while (true) { other(a); await db(); } });`],
+    ["a loop left after its await", `createLiveQuery(async () => { for (const id of ids) { other(id); if (id) { await db(); break; } } });`],
+    ["a loop that returns", `createLiveQuery(async () => { for (const id of ids) { other(id); return await db(); } });`],
+    ["reads in a loop, then an await", `createLiveQuery(async () => { for (const id of ids) other(id); await db(); });`],
+    ["untrack", `createLiveQuery(async () => { await db(); return untrack(() => min()); });`],
+    ["a function called later", `createLiveQuery(async () => { await db(); setTimeout(() => min()); });`],
+    ["an await in a nested function", `createLiveQuery(async () => { void (async () => { await db(); })(); return min(); });`],
+    ["another async function", `async function f() { await db(); return min(); }`],
+    ["other calls", `createLiveQuery(async () => { await db(); return helper(); });`],
+  ])("accepts %s", (_, code) => {
+    expect(messages(code)).toEqual([]);
+  });
+
+  it("knows the accessors named in its options", () => {
+    const code = `createLiveQuery(async () => { await db(); return helper(); });`;
+    expect(messages(code, { accessors: ["helper"] })).toEqual(["helper"]);
+  });
+});

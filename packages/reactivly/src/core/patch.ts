@@ -79,7 +79,7 @@ export function copy(value: unknown, copies = new Map<object, unknown>()): unkno
 }
 
 /** `target[k] = value`, also for `__proto__` (a key `JSON.parse` can create). */
-function assign(target: Record<string, unknown>, k: string, value: unknown) {
+export function assign(target: Record<string, unknown>, k: string, value: unknown) {
   if (k === "__proto__")
     Object.defineProperty(target, k, { value, enumerable: true, configurable: true, writable: true });
   else target[k] = value;
