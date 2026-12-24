@@ -4,12 +4,13 @@ import {
   createRoot,
   createSignal,
   getOwner,
+  NotReadyError,
   onCleanup,
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
 import { counters } from "./stats.js";
-import { insideLive, reportWaiting } from "./waiting.js";
+import { insideLive, reportWaiting, withWaiting } from "./waiting.js";
 
 /** What a live query can take as arguments: values compared by content. */
 export type LiveQueryKey =
@@ -102,6 +103,9 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
     }
   };
 
+  // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
+  const call = (args: A) => withWaiting(undefined, () => fn(...args));
+
   const create = (key: string, args: A): Member<T> =>
     // Owned by no reader: a member outlives the reader that created it, until it has none.
     runWithOwner(null, () =>
@@ -140,10 +144,40 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           runWithOwner(owner, () =>
             createRoot((dispose) => {
               release = dispose;
-              createReaction({ effect: () => run(), error: () => {} })(reads);
+              createReaction({
+                effect: () => run(),
+                // A source is down: run again, for the error to reach the query.
+                error: (error) => {
+                  if (error === keepDependencies) return;
+                  if (running) dirty = true;
+                  else run();
+                },
+              })(reads);
             }),
           );
           previous?.();
+        };
+        // Something the query reads has no value yet (a file being read, an async memo, another live
+        // query): runs again when it has one, or at the first change of the rest.
+        const wait = (notReady: NotReadyError) => {
+          let waiting = true;
+          const wake = () => {
+            if (!waiting) return;
+            waiting = false;
+            queueMicrotask(() => !disposed && !running && run());
+          };
+          let first = true;
+          track(() => {
+            if (!first) {
+              wake();
+              throw keepDependencies; // observed until the next run reads it: it would start over
+            }
+            first = false;
+            // What an async function threw is only known once its reads are over: read again, for
+            // Solid to suspend this pass on them.
+            void (async () => call(args))().then(wake, (error) => error instanceof NotReadyError || wake());
+            throw notReady;
+          });
         };
         function run() {
           clearTimeout(timer);
@@ -151,6 +185,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           running = true;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
+          let notReady: NotReadyError | undefined;
           arming = true;
           try {
             // Solid re-runs this once when a read changes, before the reaction: only the arming
@@ -165,7 +200,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 throw keepDependencies;
               }
               try {
-                result = fn(...args);
+                result = call(args);
               } catch (error) {
                 thrown = { error };
               }
@@ -184,6 +219,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 publish({ status: "ready", value });
               },
               (error: unknown) => {
+                if (error instanceof NotReadyError) return void (notReady = error);
                 counters.errors++;
                 failures = retries(error) ? failures + 1 : 0;
                 if (failures === 0 || failures > attempts)
@@ -196,7 +232,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
               if (dirty) {
                 dirty = false;
                 run();
-              } else if (failures > 0) {
+              } else if (notReady) wait(notReady);
+              else if (failures > 0) {
                 // ±25%: the queries that failed together do not all run at the same instant.
                 const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
                 timer = setTimeout(() => {

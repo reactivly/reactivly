@@ -361,6 +361,8 @@ A query shared by every reader, declared **at module level** and read like a sig
 - **One query per value of the arguments**, shared by all its readers: 10,000 clients over 20 filter values make 20 queries per write. Arguments are compared by content: numbers, strings, booleans, `null`, arrays, plain objects.
 - **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
 - A query runs while someone reads it, and is released after its last reader leaves.
+- It can read a file (`watchFile`), an async memo or another live query: it waits for their first value. An `async` function is then called twice, the first time up to that read.
+- When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
