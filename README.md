@@ -154,8 +154,21 @@ type LiveState<T> =
   | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
 ```
 
-Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
-`experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
+In React, `useLive` follows any `live()` procedure and returns its `LiveState`:
+
+```tsx
+import { useLive } from "@reactivly/core/react";
+
+const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>, inferred
+
+const posts = useLive({                                  // oRPC
+  queryKey: orpc.posts.experimental_liveKey(),
+  subscribe: ({ signal }) => client.posts(undefined, { signal }),
+});
+```
+
+The component does not change when the server starts sending [patches](#large-lists-send-patches), and a
+subscription that ends starts again. Anywhere else, use your transport's client as usual. See the [examples](examples).
 
 #### One connection for the page
 
@@ -195,14 +208,7 @@ posts: t.procedure.subscription(async function* ({ ctx, signal }) {
 }),
 ```
 
-The client applies them with `@reactivly/core/client` (any runtime) or `@reactivly/core/react`:
-
-```tsx
-import { useLiveState } from "@reactivly/core/react";
-
-const [posts, onPosts] = useLiveState<Post[]>();            // LiveState<Post[]> | undefined
-useSubscription(trpc.posts.subscriptionOptions(undefined, { onData: onPosts }));
-```
+In React, `useLive` applies them: nothing to change. Without it, apply each update with `@reactivly/core/client` (any runtime):
 
 ```ts
 // oRPC + TanStack Query: a streamed query reduces every update
@@ -347,7 +353,28 @@ createLiveClient({
 });
 ```
 
+### `createLiveStore(source, options?)` — `@reactivly/core/client`
+
+One live subscription as a store, for a UI framework without a binding here: `get()` returns the `LiveState`,
+`subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
+subscribed to while there is a listener. `source` and `retry` are those of `useLive`.
+
+### `useLive(source, options?)` — `@reactivly/core/react`
+
+The `LiveState` of a `live()` procedure, patches applied. Needs `react` 18 or 19.
+
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called.
+- `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
+- `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
+- `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
+- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`. Meanwhile, the state is an `error` with the last value.
+- Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
+- It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
+
 ### `useLiveState()` — `@reactivly/core/react`
+
+What `useLive` does with patches, for a subscription you start yourself.
+
 
 `const [state, onData] = useLiveState<T>()`: `state` is the `LiveState<T>` (or `undefined` before the first update),
 `onData` applies one update; pass it as the subscription's `onData`. Updates are applied in order with `useReducer`,

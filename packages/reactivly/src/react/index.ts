@@ -1,9 +1,76 @@
 // `@reactivly/core/react`: React bindings for what `live()` emits. Only types come from the core.
-import { useReducer } from "react";
-import { applyLiveUpdate } from "../client/index.js";
+import { useReducer, useState, useSyncExternalStore } from "react";
+import {
+  applyLiveUpdate,
+  createLiveStore,
+  type AnyLiveUpdate,
+  type LiveClientRetry,
+  type LiveSource,
+  type LiveStore,
+  type LiveValue,
+} from "../client/index.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
+export type { AnyLiveUpdate, LiveClientRetry, LiveSource, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
+
+export interface UseLiveOptions {
+  /**
+   * When the key changes, keeps the previous value, `refreshing`, until the first one of the new
+   * subscription. By default, the state is `loading` again.
+   */
+  keepPrevious?: boolean;
+  /**
+   * When the subscription ends (refused, failed, completed by the server), it starts again, later
+   * and later. `when: (error) => false` gives up. Read when the key changes.
+   */
+  retry?: LiveClientRetry;
+}
+
+const loading = { status: "loading" } as const;
+
+/** The same text for the same content, whatever the order of the properties (as TanStack Query). */
+const hashKey = (key: readonly unknown[]) =>
+  JSON.stringify(key, (_, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value
+  );
+
+/**
+ * Follows a `live()` procedure. Returns its whole state, whether the server sends whole values or
+ * patches, and starts the subscription again when it ends.
+ *
+ * ```tsx
+ * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
+ *
+ * const posts = useLive({                                  // oRPC
+ *   queryKey: orpc.posts.experimental_liveKey(),
+ *   subscribe: ({ signal }) => client.posts(undefined, { signal }),
+ * });
+ * ```
+ */
+export function useLive<U extends AnyLiveUpdate>(
+  source: LiveSource<U>,
+  options: UseLiveOptions = {}
+): LiveState<LiveValue<U>> {
+  type T = LiveValue<U>;
+  const id = source.enabled === false ? undefined : hashKey(source.queryKey);
+  const create = (initial?: LiveState<T>): { id: string | undefined; store: LiveStore<T> } => ({
+    id,
+    store: createLiveStore(source, { retry: options.retry, initial }),
+  });
+  const [kept, keep] = useState(() => create());
+  let current = kept;
+  if (kept.id !== id) {
+    // Another subscription: replaced during this render, so the old value is never shown for the new key.
+    const last = kept.store.get();
+    const previous = options.keepPrevious && id !== undefined && last.status !== "loading" && "value" in last;
+    current = create(previous ? { status: "ready", value: last.value as T, refreshing: true } : undefined);
+    keep(current);
+  }
+  return useSyncExternalStore(current.store.subscribe, current.store.get, () => loading);
+}
 
 /**
  * The state of a live subscription, rebuilt from its updates (whole states or patches).

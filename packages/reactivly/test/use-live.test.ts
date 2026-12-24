@@ -1,0 +1,228 @@
+// @vitest-environment happy-dom
+import { act, createElement, StrictMode, type ReactNode } from "react";
+import { createRoot, hydrateRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { createLiveStore, type LiveSource } from "../src/client/index.js";
+import { useLive, type LiveState, type LiveUpdate, type UseLiveOptions } from "../src/react/index.js";
+
+type Row = { id: number; name: string };
+type On<U extends LiveUpdate<unknown> | { status: "patch" }> = Parameters<LiveSource<U>["subscribe"]>[0];
+const ready = <T>(value: T, refreshing = false) => ({ status: "ready" as const, value, refreshing });
+const patch = (p: object) => ({ status: "patch", patch: { key: "id", ...p }, refreshing: false }) as LiveUpdate<Row[]>;
+const dom = (globalThis as unknown as { document: { createElement(tag: string): Element & { innerHTML: string; textContent: string | null } } }).document;
+
+/** A procedure driven by hand, called as tRPC does (`{ unsubscribe }`). */
+function procedure<T>() {
+  const subs: { input: unknown; on: On<LiveUpdate<T>>; open: boolean }[] = [];
+  const source = (input?: unknown, enabled = true) => ({
+    queryKey: [["posts"], { input }],
+    enabled,
+    subscribe: (on: On<LiveUpdate<T>>) => {
+      const sub = { input, on, open: true };
+      subs.push(sub);
+      return { unsubscribe: () => void (sub.open = false) };
+    },
+  });
+  return { subs, source, last: () => subs.at(-1)!, open: () => subs.filter((s) => s.open).map((s) => s.input) };
+}
+
+const roots: Root[] = [];
+/** Renders the hook; `states` has the state of every render. */
+function mount<T>(first: LiveSource<LiveUpdate<T>>, options?: UseLiveOptions, wrap = (node: ReactNode) => node) {
+  const states: LiveState<unknown>[] = [];
+  function Component(props: { source: LiveSource<LiveUpdate<T>> }) {
+    states.push(useLive(props.source, options));
+    return null;
+  }
+  const root = createRoot(dom.createElement("div"));
+  roots.push(root);
+  const render = (source: LiveSource<LiveUpdate<T>>) => act(() => root.render(wrap(createElement(Component, { source }))));
+  render(first);
+  return { states, render, last: () => states.at(-1), unmount: () => act(() => root.unmount()) };
+}
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5); // no jitter
+});
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("useLive", () => {
+  it("gives whole states, from whole values and from patches", () => {
+    const p = procedure<Row[]>();
+    const hook = mount(p.source());
+    expect(hook.last()).toEqual({ status: "loading" });
+    act(() => p.last().on.onData(ready([{ id: 1, name: "a" }, { id: 2, name: "b" }])));
+    const [first] = (hook.last() as { value: Row[] }).value;
+    // Several at once, in one render: none is lost.
+    act(() => {
+      p.last().on.onData(patch({ updated: [{ id: 2, name: "B" }] }));
+      p.last().on.onData(patch({ added: [[2, { id: 3, name: "c" }]] }));
+    });
+    expect(hook.last()).toEqual(ready([{ id: 1, name: "a" }, { id: 2, name: "B" }, { id: 3, name: "c" }]));
+    expect((hook.last() as { value: Row[] }).value[0]).toBe(first);
+    act(() => p.last().on.onData(ready([{ id: 9, name: "z" }]))); // a whole value again
+    expect(hook.last()).toEqual(ready([{ id: 9, name: "z" }]));
+  });
+
+  it("does not subscribe again when the component renders with the same key", () => {
+    const p = procedure<number>();
+    const hook = mount(p.source({ a: 1, b: 2 }));
+    act(() => p.last().on.onData(ready(1)));
+    hook.render(p.source({ b: 2, a: 1 }));
+    expect(p.subs).toHaveLength(1);
+    expect(hook.last()).toEqual(ready(1));
+    hook.unmount();
+    expect(p.open()).toEqual([]);
+    expect(p.last().on.signal.aborted).toBe(true);
+  });
+
+  it("another key: loading at once, never the value of the previous key", () => {
+    const p = procedure<string>();
+    const hook = mount(p.source(1));
+    act(() => p.last().on.onData(ready("one")));
+    const before = hook.states.length;
+    hook.render(p.source(2));
+    expect(p.open()).toEqual([2]);
+    act(() => p.subs[0]!.on.onData(ready("late")));
+    act(() => p.last().on.onData(ready("two")));
+    const after = hook.states.slice(before);
+    expect(after.every((s) => s.status === "loading" || (s as { value: string }).value === "two")).toBe(true);
+    expect(hook.last()).toEqual(ready("two"));
+  });
+
+  it("keepPrevious: the previous value, refreshing, until the new one", () => {
+    const p = procedure<string>();
+    const hook = mount(p.source(1), { keepPrevious: true });
+    act(() => p.last().on.onData(ready("one")));
+    hook.render(p.source(2));
+    expect(hook.last()).toEqual(ready("one", true));
+    act(() => p.last().on.onData({ status: "loading" }));
+    expect(hook.last()).toEqual(ready("one", true));
+    hook.render(p.source(3)); // before the value of 2
+    expect(hook.last()).toEqual(ready("one", true));
+    act(() => p.last().on.onData(ready("three")));
+    expect(hook.last()).toEqual(ready("three"));
+    // An error of the new one does not come with a value that is not its own.
+    hook.render(p.source(4));
+    act(() => p.last().on.onData({ status: "error", error: { message: "no" } }));
+    expect(hook.last()).toEqual({ status: "error", error: { message: "no" } });
+  });
+
+  it("enabled: false subscribes to nothing, until it is true", () => {
+    const p = procedure<number>();
+    const hook = mount(p.source(1, false));
+    expect(p.subs).toHaveLength(0);
+    expect(hook.last()).toEqual({ status: "loading" });
+    hook.render(p.source(1));
+    act(() => p.last().on.onData(ready(1)));
+    expect(hook.last()).toEqual(ready(1));
+    hook.render(p.source(1, false));
+    expect(p.open()).toEqual([]);
+    expect(hook.last()).toEqual({ status: "loading" });
+  });
+
+  it("starts an ended subscription again, with the last value meanwhile", () => {
+    const p = procedure<number>();
+    const hook = mount(p.source(), { retry: { minDelay: 100, when: (e) => (e as Error).message !== "refused" } });
+    act(() => p.last().on.onData(ready(1)));
+    act(() => p.last().on.onError(new Error("lost")));
+    expect(hook.last()).toEqual({ status: "error", error: { message: "lost" }, value: 1 });
+    act(() => vi.advanceTimersByTime(101));
+    expect(p.subs).toHaveLength(2);
+    act(() => p.last().on.onData(ready(2)));
+    expect(hook.last()).toEqual(ready(2));
+    act(() => p.last().on.onError(new Error("refused")));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(p.subs).toHaveLength(2);
+  });
+
+  it("follows a stream (oRPC), and aborts it", async () => {
+    let signal: AbortSignal | undefined;
+    let send!: (update: LiveUpdate<Row[]>) => void;
+    const source: LiveSource<LiveUpdate<Row[]>> = {
+      queryKey: ["rows"],
+      subscribe: async (on) => {
+        signal = on.signal;
+        return (async function* () {
+          for (;;) yield await new Promise<LiveUpdate<Row[]>>((r) => (send = r));
+        })();
+      },
+    };
+    const hook = mount(source);
+    await act(async () => {});
+    await act(async () => send(ready([{ id: 1, name: "a" }])));
+    await act(async () => send(patch({ removed: [1] })));
+    expect(hook.last()).toEqual(ready([]));
+    hook.unmount();
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it("StrictMode: one subscription stays open, and works", () => {
+    const p = procedure<number>();
+    const hook = mount(p.source(), {}, (node) => createElement(StrictMode, null, node));
+    expect(p.open()).toHaveLength(1);
+    act(() => p.last().on.onData(ready(1)));
+    expect(hook.last()).toEqual(ready(1));
+    hook.unmount();
+    expect(p.open()).toEqual([]);
+  });
+
+  it("server rendering: loading, no subscription, then hydrates", () => {
+    const p = procedure<number>();
+    const App = () => createElement("p", null, JSON.stringify(useLive(p.source())));
+    const container = dom.createElement("div");
+    container.innerHTML = renderToString(createElement(App));
+    expect(container.textContent).toBe('{"status":"loading"}');
+    expect(p.subs).toHaveLength(0);
+    const errors: unknown[] = [];
+    act(() => void roots.push(hydrateRoot(container, createElement(App), { onRecoverableError: (e) => errors.push(e) })));
+    act(() => p.last().on.onData(ready(1)));
+    expect(container.textContent).toBe(JSON.stringify(ready(1)));
+    expect(errors).toEqual([]);
+  });
+
+  it("infers the value, and refuses what live() does not send", () => {
+    // Checked by the compiler, never called.
+    const Types = (text: LiveSource<LiveState<string | null>>) => {
+      const whole = useLive(text);
+      expectTypeOf(whole).toEqualTypeOf<LiveState<string | null>>();
+      const list = useLive(procedure<Row[]>().source());
+      expectTypeOf(list).toEqualTypeOf<LiveState<Row[]>>();
+      const stream = useLive({ queryKey: [], subscribe: async () => (async function* (): AsyncGenerator<LiveUpdate<Row[]>> {})() });
+      expectTypeOf(stream).toEqualTypeOf<LiveState<Row[]>>();
+      // @ts-expect-error a subscription that is not a live one
+      useLive({ queryKey: [], subscribe: async () => (async function* (): AsyncGenerator<number> {})() });
+    };
+    expect(Types).toBeTypeOf("function");
+  });
+});
+
+describe("createLiveStore", () => {
+  it("shares one subscription, and keeps its value for the next listener", () => {
+    const p = procedure<number>();
+    const store = createLiveStore(p.source());
+    const calls: string[] = [];
+    const a = store.subscribe(() => calls.push("a"));
+    const b = store.subscribe(() => calls.push("b"));
+    p.last().on.onData(ready(1));
+    expect(calls).toEqual(["a", "b"]);
+    expect(store.get()).toBe(store.get());
+    a();
+    a(); // twice: no effect
+    expect(p.open()).toHaveLength(1);
+    b();
+    expect(p.open()).toHaveLength(0);
+    store.subscribe(() => {});
+    p.last().on.onData({ status: "loading" });
+    expect(store.get()).toEqual(ready(1));
+    p.last().on.onError(new Error("lost"));
+    expect(store.get()).toEqual({ status: "error", error: { message: "lost" }, value: 1 });
+  });
+});

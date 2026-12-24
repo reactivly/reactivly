@@ -1,11 +1,8 @@
-import { applyLiveUpdate, type LiveState } from "@reactivly/core/client";
-import { experimental_streamedQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useLive } from "@reactivly/core/react";
+import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
-import { client, orpc, transport } from "./orpc.ts";
-
-// experimental_liveOptions: the query's data is always the latest value yielded by the server.
-const keepLive = <T,>(options: T) => ({ ...options, staleTime: Infinity, retry: false });
+import { liveOptions, orpc, transport } from "./orpc.ts";
 
 export function App() {
   return (
@@ -30,36 +27,36 @@ export function App() {
 }
 
 function Counter() {
-  const counter = useQuery(keepLive(orpc.counter.experimental_liveOptions()));
+  const counter = useLive(liveOptions(orpc.counter));
   const increment = useMutation(orpc.increment.mutationOptions());
   return (
     <section>
       <h2>Global counter</h2>
-      <Live state={counter.data}>{(n) => <b>{n}</b>}</Live>{" "}
+      <Live state={counter}>{(n) => <b>{n}</b>}</Live>{" "}
       <button onClick={() => increment.mutate({ by: 1 })}>+1</button>
     </section>
   );
 }
 
 function File() {
-  const file = useQuery(keepLive(orpc.file.experimental_liveOptions()));
+  const file = useLive(liveOptions(orpc.file));
   return (
     <section>
       <h2>examples/shared/data.txt</h2>
-      <Live state={file.data}>{(text) => <code>{text}</code>}</Live>
+      <Live state={file}>{(text) => <code>{text}</code>}</Live>
     </section>
   );
 }
 
 function User() {
-  const user = useQuery(keepLive(orpc.user.experimental_liveOptions()));
+  const user = useLive(liveOptions(orpc.user));
   const login = useMutation(orpc.login.mutationOptions());
   const logout = useMutation(orpc.logout.mutationOptions());
   const name = useRef<HTMLInputElement>(null);
   return (
     <section>
       <h2>Session user</h2>
-      <Live state={user.data}>
+      <Live state={user}>
         {(u) =>
           u ? (
             <>
@@ -82,21 +79,10 @@ function User() {
   );
 }
 
-type Post = { id: number; name: string };
-
 function Posts() {
-  // Sent as patches: a streamed query reduces every update, in order, with applyLiveUpdate.
-  const posts = useQuery(
-    keepLive({
-      queryKey: orpc.posts.experimental_liveKey(),
-      queryFn: experimental_streamedQuery({
-        streamFn: ({ signal }) => client.posts(undefined, { signal }),
-        reducer: applyLiveUpdate,
-        initialValue: { status: "loading" } as LiveState<Post[]>,
-      }),
-    })
-  );
-  const count = useQuery(keepLive(orpc.itemCount.experimental_liveOptions()));
+  // Sent as patches: useLive applies them, nothing changes here.
+  const posts = useLive(liveOptions(orpc.posts));
+  const count = useLive(liveOptions(orpc.itemCount));
   const setMinLength = useMutation(orpc.setMinLength.mutationOptions());
   const addPost = useMutation(orpc.addPost.mutationOptions());
   const deletePost = useMutation(orpc.deletePost.mutationOptions());
@@ -104,7 +90,7 @@ function Posts() {
   return (
     <section>
       <h2>
-        Posts (Postgres) — <Live state={count.data}>{(n) => <>{n} in total</>}</Live>
+        Posts (Postgres) — <Live state={count}>{(n) => <>{n} in total</>}</Live>
       </h2>
       <form
         onSubmit={(e) => {
@@ -126,7 +112,7 @@ function Posts() {
           onChange={(e) => setMinLength.mutate({ value: Number(e.target.value) })}
         />
       </label>
-      <Live state={posts.data}>
+      <Live state={posts}>
         {(list) => (
           <ul>
             {list.map((post) => (
