@@ -102,7 +102,16 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           runWithOwner(owner, () =>
             createRoot((dispose) => {
               release = dispose;
-              createReaction({ effect: () => run(), error: () => {} })(reads);
+              createReaction({
+                effect: () => run(),
+                // A read that now throws (its source is down) is a change too: the query runs, and
+                // its readers get the error with the last value.
+                error: (error) => {
+                  if (error === keepDependencies || disposed) return;
+                  if (running) dirty = true;
+                  else run();
+                },
+              })(reads);
             }),
           );
           previous?.();
