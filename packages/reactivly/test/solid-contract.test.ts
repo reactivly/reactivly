@@ -2,6 +2,7 @@
 // If an upgrade of Solid breaks one of these, Reactivly's assumptions must be revisited.
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
+  $PROXY,
   createEffect,
   createErrorBoundary,
   createLoadingBoundary,
@@ -10,6 +11,7 @@ import {
   createReaction,
   createRoot,
   createSignal,
+  createStore,
   deep,
   flush,
   isPending,
@@ -255,5 +257,24 @@ describe("Solid 2 contract", () => {
     expect(snaps).toHaveLength(2);
     expect(snaps[1]![0]).toBe(snaps[0]![0]);
     expect(snaps[1]![1]).not.toBe(snaps[0]![1]);
+  });
+});
+
+describe("stores held by plain values (src/core/stores.ts)", () => {
+  it("a store, its rows and a projection carry $PROXY; plain values do not; deep() does not look into a plain array", async () => {
+    const [store, setStore] = createStore({ list: [{ id: 1 }] });
+    const projection = createRoot(() => createProjection(() => [{ id: 1 }], [] as { id: number }[]));
+    for (const value of [store, store.list, store.list[0]!, projection]) expect($PROXY in value).toBe(true);
+    for (const value of [{}, [], snapshot(store), store.list.map((r) => r)]) expect($PROXY in value).toBe(false);
+    let runs = 0;
+    const dispose = createRoot((d) => {
+      createEffect(() => (runs++, deep(store.list.map((r) => r))), () => {});
+      return d;
+    });
+    await settle();
+    setStore((s) => void (s.list[0]!.id = 2));
+    await settle();
+    dispose();
+    expect(runs).toBe(1); // when Solid sees this change, stores.ts can go
   });
 });

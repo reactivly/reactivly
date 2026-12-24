@@ -3,12 +3,11 @@ import {
   createErrorBoundary,
   createLoadingBoundary,
   createRoot,
-  deep,
   isPending,
-  snapshot,
 } from "@solidjs/signals";
 import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
+import { read, track } from "./stores.js";
 import { withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
@@ -40,20 +39,6 @@ const defaultFormatError = (error: unknown): LiveError => ({
   message: error instanceof Error ? error.message : String(error),
 });
 
-const isObject = (value: unknown): value is object =>
-  value !== null && typeof value === "object";
-
-/** Reads a value; stores and projections are read deeply, so every key is tracked. */
-function track<T>(fn: () => T): T {
-  const value = fn();
-  return isObject(value) ? deep(value) : value;
-}
-
-/** Tracked read, as a plain value safe to send (stores are snapshotted). */
-function read<T>(fn: () => T): T {
-  const value = track(fn);
-  return isObject(value) ? (snapshot(value) as T) : value;
-}
 
 /**
  * A deep copy of what is sent, or `undefined` if it cannot be copied (the next value is then

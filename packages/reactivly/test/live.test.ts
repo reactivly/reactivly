@@ -4,8 +4,10 @@ import {
   createProjection,
   createRoot,
   createSignal,
+  createStore,
   onCleanup,
 } from "@solidjs/signals";
+import { applyLiveUpdate } from "../src/client/index.js";
 import { live, type LiveState } from "../src/index.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -244,5 +246,93 @@ describe("live", () => {
       ],
     ]);
     expect(values[1]![0]).toBe(values[0]![0]);
+  });
+});
+
+describe("live over store rows held by plain values", () => {
+  type Row = { id: number; name: string; tags: string[] };
+  const setup = () => createStore({ list: [{ id: 1, name: "a", tags: ["x"] }, { id: 2, name: "b", tags: [] }] as Row[] });
+
+  it.each<[string, (list: Row[]) => unknown, unknown]>([
+    ["a mapped list", (list) => list.map((r) => r), [{ id: 1, name: "a", tags: ["x"] }, { id: 2, name: "B", tags: ["y"] }]],
+    ["a filtered list", (list) => list.filter((r) => r.id > 1), [{ id: 2, name: "B", tags: ["y"] }]],
+    ["a list in an object", (list) => ({ n: 1, rows: list }), { n: 1, rows: [{ id: 1, name: "a", tags: ["x"] }, { id: 2, name: "B", tags: ["y"] }] }],
+    ["a row deeper", (list) => [{ in: { row: list[1] } }], [{ in: { row: { id: 2, name: "B", tags: ["y"] } } }]],
+  ])("sends a change of a row: %s", async (_, view, expected) => {
+    const [store, setStore] = setup();
+    const ctrl = new AbortController();
+    const { states, done } = collect(live(() => view(store.list), { signal: ctrl.signal }));
+    await settle();
+    const first = structuredClone(states[0]); // plain data, not proxies: it can be cloned
+    setStore((s) => {
+      s.list[1]!.name = "B";
+      s.list[1]!.tags.push("y");
+    });
+    await settle();
+    setStore((s) => void (s.list[1]!.tags[0] = "y")); // same content
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states[0]).toEqual(first); // what was sent does not change
+    expect(states[1]).toEqual(ready(expected));
+  });
+
+  it("through a memo, and as patches", async () => {
+    const [store, setStore] = setup();
+    const ctrl = new AbortController();
+    const view = createRoot(() => createMemo(() => store.list.filter((r) => r.id > 0)));
+    const updates: unknown[] = [];
+    let state: LiveState<Row[]> | undefined;
+    const done = (async () => {
+      for await (const u of live(view, { signal: ctrl.signal, key: "id" })) {
+        updates.push(u);
+        state = applyLiveUpdate(state, u);
+      }
+    })();
+    await settle();
+    setStore((s) => void (s.list[0]!.name = "A"));
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(updates[1]).toMatchObject({ status: "patch", patch: { updated: [{ id: 1, name: "A" }] } });
+    expect(state).toMatchObject({ value: [{ name: "A" }, { name: "b" }] });
+  });
+
+  it("sees a store put in place into a value that held none", async () => {
+    const [store, setStore] = setup();
+    const box: { row?: Row } = {};
+    const [version, setVersion] = createSignal(0);
+    const ctrl = new AbortController();
+    const { states, done } = collect(live(() => (version(), { box }), { signal: ctrl.signal }));
+    await settle();
+    box.row = store.list[0];
+    setVersion(1);
+    await settle();
+    setStore((s) => void (s.list[0]!.name = "A"));
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states.at(-1)).toMatchObject({ value: { box: { row: { name: "A" } } } });
+  });
+
+  it("leaves other values alone: instances, dates, cycles", async () => {
+    const [store] = setup();
+    class Price {
+      constructor(readonly amount: number) {}
+    }
+    const price = new Price(3);
+    const at = new Date(0);
+    const loop: { self?: unknown; row: Row; price: Price; at: Date } = { row: store.list[0]!, price, at };
+    loop.self = loop;
+    const ctrl = new AbortController();
+    const { states, done } = collect(live(() => loop, { signal: ctrl.signal }));
+    await settle();
+    ctrl.abort();
+    await done;
+    const { value } = states[0] as { value: typeof loop };
+    expect(value.price).toBe(price);
+    expect(value.at).toBe(at);
+    expect(value.self).toBe(value);
+    expect(value.row).toEqual({ id: 1, name: "a", tags: ["x"] });
   });
 });

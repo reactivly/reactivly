@@ -272,7 +272,7 @@ content as what the client already has is not sent again, even as a new array.
 
 Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 
-- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots.
+- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
 - `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
 - `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
@@ -384,8 +384,18 @@ The ESLint plugin catches a query declared in a session when you write it:
 ```js
 // eslint.config.js
 import reactivly from "@reactivly/core/eslint";
-export default [reactivly.configs.recommended]; // reactivly/live-query-at-module-level
+export default [reactivly.configs.recommended];
 ```
+
+| Rule | In `recommended` | Reports |
+|---|---|---|
+| `reactivly/live-query-at-module-level` | error | `createLiveQuery` called inside a function |
+| `reactivly/no-read-after-await` | warning | a signal read after an `await` in a live query, an async memo or a projection: its changes do not re-run it |
+
+`no-read-after-await` knows the accessors declared in the file (`createSignal`, `createMemo`, `createLiveQuery`,
+`watchFile`, `listener.table()`, `listener.channel()`) and any name ending with `$`. Name the others, imported from
+another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
+`eslint-plugin-solid` makes the same check; it does not know live queries.
 
 ### `dropSlowClients(clients, options?)` — `@reactivly/core`
 
@@ -534,7 +544,7 @@ Everything else is plain Solid:
 
 ### Two rules from Solid
 
-1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works.
+1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works. The ESLint rule `reactivly/no-read-after-await` reports them.
 2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
 
 ## Under load

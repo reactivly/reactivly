@@ -1,0 +1,65 @@
+// Internal: reading what `live()` sends. Solid's `deep` and `snapshot` see a store, not the store
+// rows held by a plain array or object, such as `store.list.map((row) => row)`: without this, a
+// change of a row was not sent, without an error.
+import { $PROXY, deep, snapshot } from "@solidjs/signals";
+
+const isObject = (value: unknown): value is object => value !== null && typeof value === "object";
+
+const isStore = (value: object) => $PROXY in value;
+
+/** Arrays and plain objects: what may hold store rows and be sent. */
+function isContainer(value: object): boolean {
+  if (Array.isArray(value)) return true;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Values known to hold no store. Only for the current turn, since a value can be changed in place
+ * later: a shared value read by thousands of subscribers in one update is searched once.
+ */
+let without: WeakSet<object> | undefined;
+
+function holdsStore(root: object): boolean {
+  if (without?.has(root)) return false;
+  const seen = new Set<object>([root]);
+  for (const container of seen) {
+    for (const item of Array.isArray(container) ? container : Object.values(container)) {
+      if (!isObject(item) || seen.has(item)) continue;
+      if (isStore(item)) return true;
+      if (isContainer(item)) seen.add(item);
+    }
+  }
+  if (!without) {
+    without = new WeakSet();
+    queueMicrotask(() => (without = undefined));
+  }
+  without.add(root);
+  return false;
+}
+
+/** A copy of plain containers with every store replaced by its snapshot; tracks them deeply. */
+function copyWithSnapshots(value: unknown, copies: Map<object, unknown>): unknown {
+  if (!isObject(value)) return value;
+  if (isStore(value)) return snapshot(deep(value));
+  if (!isContainer(value)) return value;
+  if (copies.has(value)) return copies.get(value);
+  const copy: Record<string | number, unknown> = Array.isArray(value) ? ([] as never) : {};
+  copies.set(value, copy);
+  for (const [name, item] of Object.entries(value)) copy[name] = copyWithSnapshots(item, copies);
+  return copy;
+}
+
+/** Reads a value; stores and projections are read deeply, so every key is tracked. */
+export function track<T>(fn: () => T): T {
+  const value = fn();
+  if (!isObject(value)) return value;
+  if (!isStore(value) && isContainer(value) && holdsStore(value)) return copyWithSnapshots(value, new Map()) as T;
+  return deep(value);
+}
+
+/** Tracked read, as a plain value safe to send (stores are snapshotted). */
+export function read<T>(fn: () => T): T {
+  const value = track(fn);
+  return isObject(value) ? (snapshot(value) as T) : value;
+}
