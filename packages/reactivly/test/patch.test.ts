@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { createMemo, createProjection, createSignal, flush } from "@solidjs/signals";
-import { live, type LiveState, type LiveUpdate } from "../src/index.js";
+import { liveStream, type LiveState, type LiveUpdate } from "../src/index.js";
 import { copy, diffList, equal } from "../src/core/patch.js";
 import { applyLiveUpdate, applyPatch, liveStates } from "../src/client/index.js";
 import { settle, tick } from "./helpers/time.js";
@@ -276,7 +276,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => posts, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => posts, { signal: ctrl.signal, key: "id" }));
     await settle(10);
     setSource([row(1), row(2, "two"), row(3), row(4)]);
     await settle(10);
@@ -311,7 +311,7 @@ describe("live with key", () => {
       [],
       { key: "id" }
     );
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, key: "id" }));
     await settle(20);
     setId(2);
     await settle(20);
@@ -335,7 +335,7 @@ describe("live with key", () => {
       [],
       { key: "id" }
     );
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, key: "id" }));
     await settle(20);
     setVersion(2);
     await settle(20);
@@ -361,7 +361,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, key: "id" }));
     await settle(20);
     setN(2);
     await settle(20);
@@ -379,7 +379,7 @@ describe("live with key", () => {
     const me = 1;
     const others = createMemo(() => players().filter((p) => p.id !== me));
     const ctrl = new AbortController();
-    const c = client(live(others, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(others, { signal: ctrl.signal, key: "id" }));
     await settle();
     setPlayers((prev) => prev.map((p) => (p.id === me ? row(me, "moved") : p))); // new array, same view
     await settle();
@@ -400,7 +400,7 @@ describe("live with key", () => {
 
   it("a slow consumer gets patches from what it has, not from skipped states", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3, 4));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { key: "id" });
     let state: LiveState<Row[]> | undefined;
     const next = async () => (state = applyLiveUpdate(state, (await gen.next()).value as LiveUpdate<Row[]>));
     await next();
@@ -426,7 +426,7 @@ describe("live with key", () => {
       { key: "id" }
     );
     const ctrl = new AbortController();
-    const c = client(live(() => data, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(() => data, { signal: ctrl.signal, key: "id" }));
     await settle(20);
     setN(2);
     await settle(20);
@@ -446,7 +446,7 @@ describe("live with key", () => {
   it("values that are not keyed lists are sent whole", async () => {
     const [value, setValue] = createSignal<Row[] | null>(null);
     const ctrl = new AbortController();
-    const c = client(live(value, { signal: ctrl.signal, key: "id" }));
+    const c = client(liveStream(value, { signal: ctrl.signal, key: "id" }));
     await settle();
     setValue(rows(1, 2));
     await settle();
@@ -462,12 +462,12 @@ describe("live with key", () => {
 
   it("every new subscriber starts from the whole list", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2));
-    const a = live(list, { key: "id" });
+    const a = liveStream(list, { key: "id" });
     await a.next();
     setList(rows(1, 2, 3));
     await settle();
     expect((await a.next()).value?.status).toBe("patch");
-    const b = live(list, { key: "id" });
+    const b = liveStream(list, { key: "id" });
     expect((await b.next()).value).toEqual({ status: "ready", value: rows(1, 2, 3), refreshing: false });
     await a.return();
     await b.return();
@@ -475,7 +475,7 @@ describe("live with key", () => {
 
   it("live without key is unchanged", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2));
-    const gen = live(list);
+    const gen = liveStream(list);
     await gen.next();
     setList(rows(1, 2, 3));
     await settle();
@@ -485,7 +485,7 @@ describe("live with key", () => {
 
   it("a row mutated in place is still sent as updated", async () => {
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { key: "id" });
     let state: LiveState<Row[]> | undefined;
     // Through JSON, as a transport sends it: the client never shares the server's objects.
     const wire = (u: unknown) => JSON.parse(JSON.stringify(u)) as LiveUpdate<Row[]>;
@@ -504,7 +504,7 @@ describe("live with key", () => {
   it("a row mutated in place is sent even when the array is the same one", async () => {
     const list = rows(1, 2, 3);
     const [version, setVersion] = createSignal(0);
-    const gen = live(() => (version(), list), { key: "id" });
+    const gen = liveStream(() => (version(), list), { key: "id" });
     await gen.next();
     list[0]!.name = "new"; // same array, same row object
     setVersion(1);
@@ -522,7 +522,7 @@ describe("live with key", () => {
     // changes in place, nested data included.
     const first: Row = { id: 1, name: "r1", tags: ["a"] };
     const [list, setList] = createSignal<Row[]>([first, row(2), row(3)]);
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { key: "id" });
     let state: LiveState<Row[]> | undefined;
     const next = async () => {
       // Through JSON, as over the network: the client shares no object with the server.
@@ -557,7 +557,7 @@ describe("live with key", () => {
     const [list, setList] = createSignal<Row[]>(current);
     const [version, setVersion] = createSignal(0);
     const ctrl = new AbortController();
-    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id" });
+    const gen = liveStream(() => (version(), list()), { signal: ctrl.signal, key: "id" });
     let state: LiveState<Row[]> | undefined;
     const pull = async () => {
       const update = JSON.parse(JSON.stringify((await gen.next()).value)) as LiveUpdate<Row[]>;
@@ -588,7 +588,7 @@ describe("live with key", () => {
     for (const value of [rows(1, 2), [row(1), row(1)], [], null] as (Row[] | null)[]) {
       const [version, setVersion] = createSignal(0);
       const ctrl = new AbortController();
-      const c = client(live(() => (version(), value), { signal: ctrl.signal, key: "id" }));
+      const c = client(liveStream(() => (version(), value), { signal: ctrl.signal, key: "id" }));
       await settle();
       setVersion(1);
       await settle();
@@ -601,7 +601,7 @@ describe("live with key", () => {
   it("rows without a prototype (node:sqlite) are patched", async () => {
     const bare = (r: Row): Row => Object.assign(Object.create(null) as Row, r);
     const [list, setList] = createSignal<Row[]>(rows(1, 2, 3).map(bare));
-    const gen = live(list, { key: "id" });
+    const gen = liveStream(list, { key: "id" });
     await gen.next();
     setList([row(1), row(2, "two"), row(3)].map(bare));
     await settle();
@@ -618,9 +618,9 @@ describe("live with key", () => {
     const [list] = createSignal<Row[]>(rows(1));
     const options = { signal: new AbortController().signal, key: "id" as string };
     // @ts-expect-error a `string` key is neither a key of Row nor absent
-    void live(list, options);
-    expectTypeOf(live(list, { key: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
-    expectTypeOf(live(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
+    void liveStream(list, options);
+    expectTypeOf(liveStream(list, { key: "id" })).toEqualTypeOf<AsyncGenerator<LiveUpdate<Row[]>, void, undefined>>();
+    expectTypeOf(liveStream(list, {})).toEqualTypeOf<AsyncGenerator<LiveState<Row[]>, void, undefined>>();
   });
 });
 
@@ -710,7 +710,7 @@ describe("partial rows", () => {
     const [list, setList] = createSignal<Player[]>(current);
     const [version, setVersion] = createSignal(0);
     const ctrl = new AbortController();
-    const gen = live(() => (version(), list()), { signal: ctrl.signal, key: "id", partial: true });
+    const gen = liveStream(() => (version(), list()), { signal: ctrl.signal, key: "id", partial: true });
     let state: LiveState<Player[]> | undefined;
     const pull = async () => {
       const update = overJson((await gen.next()).value as LiveUpdate<Player[]>);
@@ -745,7 +745,7 @@ describe("partial rows", () => {
   it("live: an unchanged list sends nothing, a change is still found after it", async () => {
     const [list, setList] = createSignal([player("a"), player("b")]);
     const ctrl = new AbortController();
-    const c = client(live(list, { signal: ctrl.signal, key: "id", partial: true }));
+    const c = client(liveStream(list, { signal: ctrl.signal, key: "id", partial: true }));
     await settle();
     setList([player("a"), player("b")]);
     await settle();
@@ -761,6 +761,6 @@ describe("partial rows", () => {
   it("`partial` needs `key`", () => {
     const list = () => [player("a")];
     // @ts-expect-error without `key`, there is no patch
-    void live(list, { partial: true });
+    void liveStream(list, { partial: true });
   });
 });

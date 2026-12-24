@@ -2,7 +2,7 @@ import { createSignal } from "@solidjs/signals";
 import { initTRPC } from "@trpc/server";
 import { pgTable, serial, text } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
-import { createLiveQuery, live, type LiveUpdate } from "../src/index.js";
+import { createLiveQuery, liveStream, type LiveUpdate } from "../src/index.js";
 import type { MysqlListener } from "../src/mysql/index.js";
 import type { PgListener } from "../src/pg/index.js";
 import type { SqliteListener } from "../src/sqlite/index.js";
@@ -126,7 +126,7 @@ describe("watchLive", () => {
     const t = initTRPC.create();
     const router = t.router({
       rows: t.procedure.subscription(async function* ({ signal }) {
-        yield* live(rows, { signal, key: "id" });
+        yield* liveStream(rows, { signal, key: "id" });
       }),
     });
     const ctrl = new AbortController();

@@ -24,7 +24,7 @@
 
 | Export                                                                | Pourquoi il est nécessaire                                                                                                                                                                                                                 |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `live(fn, { signal })`                                                | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort`                                              |
+| `live(fn)`, et `liveStream(fn, { signal })` dessous                   | Une procédure entière pour `subscription` (tRPC) ou `handler` (oRPC) : `fn` reçoit `{ ctx, input }`, et le `signal` ne peut pas être oublié. `liveStream` est le générateur, pour agir autour de l'abonnement. Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort`                                              |
 | `LiveState<T>` (type)                                                 | Format partagé entre le serveur et les hooks client                                                                                                                                                                                        |
 | `createLiveQuery(fn, { retry })`                                      | Requête partagée (`docs/proposition-createLiveQuery.md`). `retry` : nouveaux essais avec délai croissant, les lecteurs gardent la dernière valeur. Pas d'option de relecture régulière : un signal changé par un minuteur suffit             |
 | `liveStats()`, `listener.stats()`                                     | Mesures : abonnements, requêtes vivantes, exécutions, erreurs, reconnexions. Quelques nombres incrémentés, lus à la demande. Deux fonctions, car un adaptateur n'importe pas le cœur (section 6)                                           |
@@ -72,13 +72,9 @@ export const createSession = () =>
     return { minLength, setMinLength, posts, dispose };
   });
 
-// tRPC (oRPC : même corps dans os.handler(async function* …))
-posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-  yield* live(() => ctx.session.posts, { signal });
-}),
-counter: t.procedure.subscription(async function* ({ signal }) {
-  yield* live(counter, { signal });
-}),
+// tRPC (oRPC : os.handler(live(({ context }) => …)))
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
+counter: t.procedure.subscription(live(counter)),
 ```
 
 ### Motifs documentés (sans helper)
@@ -89,7 +85,7 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 | Dérivé global partagé    | `createMemo(fn, { lazy: true })` : calculé au premier observateur, libéré au dernier             |
 | État de session          | `createRoot((dispose) => ({ …, dispose }))` ; appeler `dispose()` à la fermeture de la connexion |
 | Dérivé async             | `createMemo(async () => …)` ; lire les signaux avant le premier `await`                          |
-| Liste avec patches       | `live(fn, { signal, key: "id" })` sur une projection avec `key` ou une requête live              |
+| Liste avec patches       | `live(fn, { key: "id" })` sur une projection avec `key` ou une requête live              |
 | Annulation               | `AbortController` + `onCleanup(() => ctrl.abort())`                                              |
 | Debounce                 | `await sleep(ms, undefined, { signal })` en tête du calcul async                                 |
 | Invalidation manuelle    | `refresh(posts)` dans une mutation                                                               |

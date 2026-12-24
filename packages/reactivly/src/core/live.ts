@@ -9,11 +9,9 @@ import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
 import { counters } from "./stats.js";
 import { read, track, updateRead } from "./stores.js";
-import { withWaiting } from "./waiting.js";
+import { isLiveQuery, withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
-  /** Stops the subscription when aborted (pass the transport's `signal`). */
-  signal?: AbortSignal;
   /**
    * Turns a thrown error into what the client receives.
    * Defaults to `{ message }`, without stack or other properties.
@@ -35,6 +33,26 @@ export interface LivePatchOptions<T> extends LiveOptions {
    */
   partial?: boolean;
 }
+
+export interface LiveStreamOptions extends LiveOptions {
+  /** Stops the stream when aborted (pass the transport's `signal`). */
+  signal?: AbortSignal;
+}
+
+// `key?: undefined`: options holding a `key` widened to `string` must not land in the overload
+// that sends whole states.
+interface Whole {
+  key?: undefined;
+  partial?: undefined;
+}
+
+/** What tRPC and oRPC call a procedure with: the context, the input, and the client's `signal`. */
+export interface LiveCall {
+  signal?: AbortSignal | undefined;
+}
+
+/** What a live procedure sends for a read of type `T`: its value, or that of the accessor it returns. */
+export type LiveRead<T> = T extends () => infer V ? V : T;
 
 const defaultFormatError = (error: unknown): LiveError => ({
   message: error instanceof Error ? error.message : String(error),
@@ -68,12 +86,55 @@ function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
 }
 
 /**
- * Turns a reactive read into an `AsyncGenerator` of {@link LiveState}, for a
- * tRPC v11 subscription or an oRPC streaming handler.
+ * A live procedure, for tRPC v11's `subscription` or oRPC's `handler`: sends the value of a
+ * reactive read, then again each time it changes, as {@link LiveState}s.
  *
  * ```ts
- * t.procedure.subscription(async function* ({ signal }) {
- *   yield* live(() => posts(), { signal });
+ * counter: t.procedure.subscription(live(counter)),
+ * posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
+ * byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsByLength(input))),
+ * ```
+ *
+ * `read` gets what the transport calls the procedure with, and returns a value or an accessor. It
+ * runs again at each change. The subscription stops with the client's `signal`.
+ *
+ * With `key`, a list is sent whole first, then as patches (see {@link LiveUpdate}).
+ */
+export function live<C extends LiveCall, T>(
+  read: (call: C) => T,
+  options: LivePatchOptions<LiveRead<T>>
+): (call: C) => AsyncGenerator<LiveUpdate<LiveRead<T>>, void, undefined>;
+export function live<C extends LiveCall, T>(
+  read: (call: C) => T,
+  options?: LiveOptions & Whole
+): (call: C) => AsyncGenerator<LiveState<LiveRead<T>>, void, undefined>;
+export function live<C extends LiveCall, T>(
+  read: (call: C) => T,
+  options: LiveOptions & { key?: string; partial?: boolean } = {}
+): (call: C) => AsyncGenerator<LiveUpdate<LiveRead<T>>, void, undefined> {
+  return (call) => {
+    const value = (): LiveRead<T> => {
+      // A live query without arguments, given as it is: the call would be its argument.
+      const result = isLiveQuery(read) ? (read as () => T)() : read(call);
+      // A function cannot be sent: it is an accessor.
+      return (typeof result === "function" ? result() : result) as LiveRead<T>;
+    };
+    return liveStream(value, { ...options, signal: call.signal } as LiveStreamOptions & Whole);
+  };
+}
+
+/**
+ * Turns a reactive read into an `AsyncGenerator` of {@link LiveState}: what {@link live} serves,
+ * for a procedure that does something around it, or outside of a procedure.
+ *
+ * ```ts
+ * t.procedure.subscription(async function* ({ ctx, signal }) {
+ *   const room = await join(ctx.user);
+ *   try {
+ *     yield* liveStream(() => room.messages(), { signal });
+ *   } finally {
+ *     room.leave();
+ *   }
  * });
  * ```
  *
@@ -84,18 +145,17 @@ function sameState<T>(a: LiveState<T> | undefined, b: LiveState<T>): boolean {
  * With `key`, a list is sent whole first, then as patches of the list the
  * consumer already has (see {@link LiveUpdate}).
  */
-export function live<T>(
+export function liveStream<T>(
   fn: () => T,
-  options: LivePatchOptions<T>
+  options: LivePatchOptions<T> & LiveStreamOptions
 ): AsyncGenerator<LiveUpdate<T>, void, undefined>;
-export function live<T>(
+export function liveStream<T>(
   fn: () => T,
-  // `key?: undefined`: options holding a `key` widened to `string` must not land here.
-  options?: LiveOptions & { key?: undefined; partial?: undefined }
+  options?: LiveStreamOptions & Whole
 ): AsyncGenerator<LiveState<T>, void, undefined>;
-export async function* live<T>(
+export async function* liveStream<T>(
   fn: () => T,
-  options: LiveOptions & { key?: string; partial?: boolean } = {}
+  options: LiveStreamOptions & { key?: string; partial?: boolean } = {}
 ): AsyncGenerator<LiveUpdate<T>, void, undefined> {
   const { signal, formatError = defaultFormatError, key, partial } = options;
   if (signal?.aborted) return;

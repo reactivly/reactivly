@@ -19,7 +19,7 @@ import {
   type Accessor,
   type Setter,
 } from "@solidjs/signals";
-import { live } from "@reactivly/core";
+import { liveStream } from "@reactivly/core";
 
 const sizes = (process.argv[2] ?? "100,1000,3000").split(",").map(Number);
 const interval = Number(process.argv[3] ?? 100);
@@ -79,7 +79,7 @@ for (const n of sizes) {
   const done = memos.map((memo) =>
     (async () => {
       let first = true;
-      for await (const s of live(memo, { signal: ctrl.signal })) {
+      for await (const s of liveStream(memo, { signal: ctrl.signal })) {
         if (s.status !== "ready" || s.refreshing || s.value === undefined)
           continue;
         if (first) {

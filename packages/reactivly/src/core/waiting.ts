@@ -34,3 +34,13 @@ export function insideLive(): boolean {
 export function reportWaiting(): void {
   current?.();
 }
+
+const queries = new WeakSet<object>();
+
+/** Remembers a live query, whose arguments must all be its own. */
+export function markLiveQuery<Q extends object>(query: Q): Q {
+  queries.add(query);
+  return query;
+}
+
+export const isLiveQuery = (value: object): boolean => queries.has(value);

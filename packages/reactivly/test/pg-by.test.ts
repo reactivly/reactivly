@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createLiveQuery, live, type LiveState } from "../src/index.js";
+import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
 import { createPgListener, notifyTriggerSql, type ColumnRef, type PgListener } from "../src/pg/index.js";
 import { startPostgres } from "./helpers/postgres.js";
 import { settle, until } from "./helpers/time.js";
@@ -33,7 +33,7 @@ beforeAll(async () => {
   await ears.connect();
   ears.on("notification", (m) => void heard.push(m.channel));
   void (async () => {
-    for await (const s of live(listener.channel("barrier"), { signal: stopBarrier.signal })) barriers += s.status === "ready" ? 1 : 0;
+    for await (const s of liveStream(listener.channel("barrier"), { signal: stopBarrier.signal })) barriers += s.status === "ready" ? 1 : 0;
   })();
   await until(() => barriers >= 2, "the first LISTEN"); // the first read, then the one once it is active
 }, 60_000);
@@ -61,7 +61,7 @@ async function reader(by: ColumnRef, value: string | number, table: Parameters<P
   let runs = 0;
   const q = createLiveQuery(async () => (listener.table(table, { by, value })(), ++runs));
   const done = (async () => {
-    for await (const s of live(() => q(), { signal: ctrl.signal })) void s;
+    for await (const s of liveStream(() => q(), { signal: ctrl.signal })) void s;
   })();
   await until(() => runs >= 2, "LISTEN"); // active: the reader ran again
   await settle(50); // its second channel follows
@@ -186,7 +186,7 @@ describe("notifyTriggerSql(table, { by })", () => {
     const ctrl = new AbortController();
     let last: LiveState<(string | null)[]> | undefined;
     const done = (async () => {
-      for await (const s of live(() => inbox(user()), { signal: ctrl.signal })) last = s;
+      for await (const s of liveStream(() => inbox(user()), { signal: ctrl.signal })) last = s;
     })();
     const shows = (...bodies: string[]) =>
       until(() => last?.status === "ready" && JSON.stringify(last.value) === JSON.stringify(bodies), bodies.join());

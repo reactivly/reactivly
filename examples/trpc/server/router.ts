@@ -29,34 +29,24 @@ const t = initTRPC.context<typeof createContext>().create();
 
 export const appRouter = t.router({
   // Global state
-  counter: t.procedure.subscription(async function* ({ signal }) {
-    yield* live(counter, { signal });
-  }),
+  counter: t.procedure.subscription(live(counter)),
   increment: t.procedure
     .input(z.object({ by: z.number().int() }))
     .mutation(({ input }) => void setCounter((n) => n + input.by)),
 
   // External sources
-  file: t.procedure.subscription(async function* ({ signal }) {
-    yield* live(fileContent, { signal });
-  }),
-  itemCount: t.procedure.subscription(async function* ({ signal }) {
-    yield* live(itemCount, { signal });
-  }),
+  file: t.procedure.subscription(live(fileContent)),
+  itemCount: t.procedure.subscription(live(itemCount)),
 
   // Session state
-  user: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(ctx.session.user, { signal });
-  }),
+  user: t.procedure.subscription(live(({ ctx }) => ctx.session.user)),
   login: t.procedure
     .input(z.object({ name: z.string().min(2).max(20) }))
     .mutation(({ ctx, input }) => void ctx.session.setUser(input.name)),
   logout: t.procedure.mutation(({ ctx }) => void ctx.session.setUser(null)),
 
   // Session state × database. With `key`, the list is sent whole once, then as patches.
-  posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(ctx.session.posts, { signal, key: "id" });
-  }),
+  posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { key: "id" })),
   setMinLength: t.procedure
     .input(z.object({ value: z.number().int().min(0).max(20) }))
     .mutation(({ ctx, input }) => void ctx.session.setMinLength(input.value)),

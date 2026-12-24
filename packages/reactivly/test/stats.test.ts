@@ -1,6 +1,6 @@
 import { createSignal } from "@solidjs/signals";
 import { describe, expect, it } from "vitest";
-import { createLiveQuery, live, liveStats, type LiveStats } from "../src/index.js";
+import { createLiveQuery, liveStream, liveStats, type LiveStats } from "../src/index.js";
 import { createChannels } from "../src/shared/tables.js";
 import { settle, tick, until } from "./helpers/time.js";
 
@@ -21,7 +21,7 @@ describe("liveStats", () => {
     );
     const ctrl = new AbortController();
     const read = async (id: number) => {
-      for await (const s of live(() => query(id), { signal: ctrl.signal })) void s;
+      for await (const s of liveStream(() => query(id), { signal: ctrl.signal })) void s;
     };
     const readers = Promise.all([read(1), read(1), read(2)]);
     await settle(20);
@@ -38,8 +38,8 @@ describe("liveStats", () => {
 
   it("does not count a subscription aborted before it started, and gives a copy", async () => {
     const before = liveStats();
-    for await (const s of live(() => 1, { signal: AbortSignal.abort() })) void s;
-    void live(() => 1).return();
+    for await (const s of liveStream(() => 1, { signal: AbortSignal.abort() })) void s;
+    void liveStream(() => 1).return();
     expect(since(before)).toMatchObject({ subscriptions: 0 });
     before.runs = -1;
     expect(liveStats().runs).not.toBe(-1);
@@ -51,7 +51,7 @@ describe("stats() of a listener", () => {
     const channels = createChannels({ start() {}, stop() {} });
     const ctrl = new AbortController();
     const done = (async () => {
-      for await (const s of live(channels.channel("a"), { signal: ctrl.signal })) void s;
+      for await (const s of liveStream(channels.channel("a"), { signal: ctrl.signal })) void s;
     })();
     await settle();
     channels.fail(new Error("down"));

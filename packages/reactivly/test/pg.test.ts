@@ -3,7 +3,7 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { pgTable, serial, text } from "drizzle-orm/pg-core";
-import { createLiveQuery, live, type LiveState } from "../src/index.js";
+import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
 import { channelFor, createPgListener, notifyTriggerSql, type ListenClient } from "../src/pg/index.js";
 import { settle, tick, until } from "./helpers/time.js";
 
@@ -60,7 +60,7 @@ function observeChannel(read: () => number) {
   const ctrl = new AbortController();
   const states: LiveState<number>[] = [];
   const done = (async () => {
-    for await (const s of live(read, { signal: ctrl.signal })) states.push(s);
+    for await (const s of liveStream(read, { signal: ctrl.signal })) states.push(s);
   })();
   return {
     states,
@@ -98,10 +98,10 @@ describe("createPgListener", () => {
     const b = new AbortController();
     const states: LiveState<string>[] = [];
     const da = (async () => {
-      for await (const s of live(list, { signal: a.signal })) states.push(s);
+      for await (const s of liveStream(list, { signal: a.signal })) states.push(s);
     })();
     const db = (async () => {
-      for await (const s of live(() => listener.channel("other")(), { signal: b.signal })) void s;
+      for await (const s of liveStream(() => listener.channel("other")(), { signal: b.signal })) void s;
     })();
     await settle();
     expect(client.connects).toBe(1);
@@ -141,8 +141,8 @@ describe("createPgListener", () => {
     const other = createMemo(() => (other$(), ++otherRuns), { lazy: true });
     const ctrl = new AbortController();
     const done = Promise.all([
-      (async () => { for await (const s of live(list, { signal: ctrl.signal })) void s; })(),
-      (async () => { for await (const s of live(other, { signal: ctrl.signal })) void s; })(),
+      (async () => { for await (const s of liveStream(list, { signal: ctrl.signal })) void s; })(),
+      (async () => { for await (const s of liveStream(other, { signal: ctrl.signal })) void s; })(),
     ]);
     await settle(400);
     expect([runs, otherRuns]).toEqual([2, 2]); // the first run, then one once LISTEN is active
@@ -169,7 +169,7 @@ describe("createPgListener", () => {
     const ctrl = new AbortController();
     const states: LiveState<number>[] = [];
     const done = (async () => {
-      for await (const s of live(listener.channel("items_changes"), { signal: ctrl.signal })) states.push(s);
+      for await (const s of liveStream(listener.channel("items_changes"), { signal: ctrl.signal })) states.push(s);
     })();
     await settle();
     client.fail(new Error("connection lost"));
