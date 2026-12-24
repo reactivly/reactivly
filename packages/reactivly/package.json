@@ -1,6 +1,6 @@
 {
   "name": "@reactivly/core",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Live queries over tRPC or oRPC, defined with Solid 2 signals.",
   "license": "ISC",
   "homepage": "https://github.com/reactivly/reactivly#readme",
