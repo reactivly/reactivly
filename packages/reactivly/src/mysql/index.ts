@@ -365,23 +365,30 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   /** Reads given up on, whose `query` still holds a connection: they space out the next checks. */
   let abandoned = 0;
   let pausedUntil = 0;
+  let answers = 0;
+  const noAnswer = "The MySQL server does not answer";
+  const paused = () => abandoned > 0 && Date.now() < pausedUntil;
 
   const readCounters = async (tables: string[]) => {
+    const answersBefore = answers;
     const answer = query(
       `SELECT tbl, SUM(version) AS version FROM ${quoteIdent(CHANGES_TABLE)} ` +
         `WHERE tbl IN (${tables.map(quoteLiteral).join(", ")}) GROUP BY tbl`
     );
     // One read without an answer would stop the polling: the next one waits for it.
-    const rows = (await inTime(answer, timeout, "The MySQL server does not answer").catch((err: unknown) => {
+    const rows = (await inTime(answer, timeout, noAnswer).catch((err: unknown) => {
       if (err instanceof NoAnswer) {
         abandoned++;
         const settled = () => void abandoned--;
         answer.then(settled, settled);
         // One more timeout, then twice longer each time, up to 6: 10 s to 1 minute by default.
-        pausedUntil = Date.now() + timeout! * Math.min(6, 2 ** (abandoned - 1));
+        // Not if the server answered another read meanwhile: only this one was lost.
+        if (answers === answersBefore) pausedUntil = Date.now() + timeout! * Math.min(6, 2 ** (abandoned - 1));
       }
       throw err;
     })) as { tbl: string; version: unknown }[];
+    answers++;
+    pausedUntil = 0;
     const versions = new Map(rows.map((row) => [row.tbl, String(row.version)]));
     for (const table of tables)
       if (!versions.has(table))
@@ -392,7 +399,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   const check = async () => {
     const tables = channels.active();
     if (checking || tables.length === 0) return;
-    if (abandoned > 0 && Date.now() < pausedUntil) return;
+    if (paused()) return;
     checking = true;
     const run = generation;
     try {
@@ -442,9 +449,11 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         const run = generation;
         let version: string;
         try {
+          if (paused()) throw new NoAnswer(noAnswer); // readers that come and go must not add reads
           version = (await readCounters([table])).get(table)!;
         } catch (err) {
-          failed = true; // the polling retries; its first success re-runs this reader
+          // The polling retries; its first success re-runs this reader (if it is still there).
+          if (run === generation) failed = true;
           throw err;
         }
         if (run === generation && channels.active().includes(table)) seen.set(table, version);

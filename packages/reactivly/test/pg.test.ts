@@ -1,9 +1,11 @@
+import net from "node:net";
+import pg from "pg";
 import { describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { pgTable, serial, text } from "drizzle-orm/pg-core";
 import { createLiveQuery, live, type LiveState } from "../src/index.js";
 import { channelFor, createPgListener, notifyTriggerSql, type ListenClient } from "../src/pg/index.js";
-import { settle, tick } from "./helpers/time.js";
+import { settle, tick, until } from "./helpers/time.js";
 
 class FakeClient implements ListenClient {
   queries: string[] = [];
@@ -470,16 +472,14 @@ describe("createPgListener", () => {
       const pool = clients();
       const listener = createPgListener({ client: pool.make, batch: 0, heartbeat: { interval: 20, timeout: 200 } });
       const reader = observeChannel(listener.channel("a"));
-      await settle(150);
-      expect(pings(pool.last())).toBeGreaterThanOrEqual(2);
+      await until(() => pool.made.length === 1 && pings(pool.last()) >= 2);
       expect(reader.last()).toMatchObject({ value: 1 }); // a check re-runs nobody
       await reader.stop();
       const before = pings(pool.last());
       await settle(100);
       expect(pings(pool.last())).toBe(before);
       const again = observeChannel(listener.channel("a"));
-      await settle(100);
-      expect(pings(pool.last())).toBeGreaterThan(before);
+      await until(() => pings(pool.last()) > before);
       expect(pool.made).toHaveLength(1);
       await again.stop();
       await listener.close();
@@ -500,7 +500,7 @@ describe("createPgListener", () => {
       await settle();
       const first = pool.last();
       mute(first);
-      await settle(200);
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
       expect(first.ended).toBe(true);
       expect(reader.states).toContainEqual({
         status: "error",
@@ -530,8 +530,7 @@ describe("createPgListener", () => {
         await tick(10);
         throw new Error("Query read timeout"); // `query_timeout` of pg: neither "error" nor "end"
       };
-      await settle(150);
-      expect(pool.made).toHaveLength(2);
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
       expect(reader.states).toContainEqual({ status: "error", error: { message: "Query read timeout" }, value: 1 });
       expect(reader.last()).toMatchObject({ status: "ready" });
       await reader.stop();
@@ -549,9 +548,11 @@ describe("createPgListener", () => {
       const a = observeChannel(listener.channel("a"));
       await settle();
       mute(pool.last());
-      await tick(130); // the check is waiting
+      await until(() => pings(pool.last()) === 1); // the check is waiting
+      await tick(60);
       const b = observeChannel(listener.channel("b")); // and so is this LISTEN, for longer
-      await settle(500);
+      await until(() => pool.made.length === 2 && b.last()?.status === "ready");
+      await settle(250); // past the end of its wait
       expect(pool.made).toHaveLength(2);
       const statuses = b.states.map((s) => s.status);
       expect(statuses.filter((s) => s === "error")).toHaveLength(1);
@@ -573,11 +574,68 @@ describe("createPgListener", () => {
       const reader = observeChannel(listener.channel("a"));
       await settle();
       mute(pool.last());
-      await settle(200);
-      expect(pool.made).toHaveLength(2);
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
       expect(destroyed).toBe(1);
       await reader.stop();
       await listener.close();
+    });
+
+    it("a connection lost before it was connected does not fail its reader again", async () => {
+      const pool = clients();
+      const listener = createPgListener({
+        client: () => {
+          const c = pool.make();
+          if (pool.made.length === 1) c.connect = () => new Promise(() => {});
+          return c;
+        },
+        batch: 0,
+        reconnect: fast,
+        heartbeat: { interval: 5000, timeout: 200 },
+      });
+      const reader = observeChannel(listener.channel("a"));
+      await settle();
+      pool.last().fail(new Error("socket error"));
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
+      await settle(300); // past the end of the first attempt
+      expect(reader.states.filter((s) => s.status === "error")).toHaveLength(1);
+      expect(reader.last()).toMatchObject({ status: "ready" });
+      await reader.stop();
+      await listener.close();
+    });
+
+    it.each([false, true])("close() does not wait for a dead connection (pg.Client, pipeline: %s)", async (pipeline) => {
+      // Just enough of a PostgreSQL server: accepts the connection and the LISTEN, then nothing.
+      const ready = Buffer.from([0x5a, 0, 0, 0, 5, 0x49]);
+      const sockets: net.Socket[] = [];
+      let queries = 0;
+      const server = net.createServer((socket) => {
+        sockets.push(socket);
+        let started = false;
+        socket.on("error", () => {});
+        socket.on("data", () => {
+          if (!started) socket.write(Buffer.concat([Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0]), ready]));
+          else if (++queries === 1)
+            socket.write(Buffer.concat([Buffer.from([0x43, 0, 0, 0, 11]), Buffer.from("LISTEN\0"), ready]));
+          started = true;
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const { port } = server.address() as net.AddressInfo;
+      const config = { host: "127.0.0.1", port, user: "u", database: "d", pipeline };
+      const listener = createPgListener({
+        client: () => new pg.Client(config),
+        heartbeat: { interval: 30, timeout: 60_000 },
+      });
+      const reader = observeChannel(listener.channel("a"));
+      try {
+        await until(() => queries === 2); // the check is waiting
+        await listener.close();
+        await until(() => sockets.every((s) => s.destroyed));
+      } finally {
+        sockets.forEach((s) => s.destroy());
+        server.close();
+        await reader.stop();
+      }
     });
 
     it("a connection that died without readers is replaced for the next one", async () => {
@@ -595,8 +653,7 @@ describe("createPgListener", () => {
       })();
       mute(pool.last());
       const reader = observeChannel(listener.channel("b"));
-      await settle(150);
-      expect(pool.made).toHaveLength(2);
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
       expect(pool.last().queries).toEqual(['LISTEN "b"']);
       expect(reader.last()).toMatchObject({ status: "ready" });
       await reader.stop();
@@ -617,8 +674,7 @@ describe("createPgListener", () => {
         heartbeat: { timeout: 30 },
       });
       const reader = observeChannel(listener.channel("a"));
-      await settle(150);
-      expect(pool.made).toHaveLength(2);
+      await until(() => pool.made.length === 2 && reader.last()?.status === "ready");
       expect(pool.made[0]!.ended).toBe(true);
       expect(reader.last()).toMatchObject({ status: "ready" });
       await reader.stop();
@@ -644,7 +700,7 @@ describe("createPgListener", () => {
           });
         });
       };
-      await settle(150);
+      await until(() => pings(first) >= 2); // the blocked check, then another
       expect(blocked).toBe(true);
       expect(pool.made).toHaveLength(1);
       expect(reader.last()).toMatchObject({ status: "ready", value: 1 });

@@ -116,13 +116,27 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const heartbeat = heartbeatDelays(config.heartbeat);
   let beat: ReturnType<typeof setTimeout> | undefined;
 
-  const answered = <T>(answer: Promise<T>) =>
+  /** Connections whose loss was reported to the readers. */
+  const reported = new WeakSet<ListenClient>();
+  /** Answers each connection still owes. */
+  const waiting = new WeakMap<ListenClient, number>();
+
+  const inHeartbeat = <T>(answer: Promise<T>) =>
     inTime(answer, heartbeat?.timeout, "The PostgreSQL listener connection does not answer");
+
+  const answered = async <T>(c: ListenClient, answer: Promise<T>): Promise<T> => {
+    waiting.set(c, (waiting.get(c) ?? 0) + 1);
+    try {
+      return await inHeartbeat(answer);
+    } finally {
+      waiting.set(c, waiting.get(c)! - 1);
+    }
+  };
 
   /** Sends a query on the connection, which is lost if it does not answer. */
   const ask = async (c: ListenClient, sql: string) => {
     try {
-      await answered(c.query(sql));
+      await answered(c, c.query(sql));
     } catch (err) {
       if (err instanceof NoAnswer) lost(c, err);
       throw err;
@@ -135,15 +149,18 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     beat = setTimeout(async () => {
       // Any failure counts: the driver may give up before us (`query_timeout` of pg). Without
       // readers, a sleeping database is left alone: the LISTEN of the next reader checks it.
-      if (channels.active().length > 0) await answered(c.query("SELECT 1")).catch((err: unknown) => lost(c, err));
+      if (channels.active().length > 0) await answered(c, c.query("SELECT 1")).catch((err: unknown) => lost(c, err));
       scheduleBeat(c);
     }, heartbeat.interval);
   };
 
+  /** Closes the socket of a pg.Client: in pipeline mode, `end` alone waits for the pending queries. */
+  const destroySocket = (c: ListenClient) =>
+    (c as { connection?: { stream?: { destroy?(): unknown } } }).connection?.stream?.destroy?.();
+
   /** Closes a connection that is of no use any more, without waiting for its pending queries. */
   const drop = (c: ListenClient) => {
-    // pg.Client: `end` alone waits for them in pipeline mode, forever on a dead connection.
-    (c as { connection?: { stream?: { destroy?(): unknown } } }).connection?.stream?.destroy?.();
+    destroySocket(c);
     c.end().catch(() => {});
   };
 
@@ -153,6 +170,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     client = undefined;
     connecting = undefined;
     drop(c);
+    reported.add(c);
     channels.fail(err);
     if (canReconnect) {
       if (channels.active().length > 0) retry.schedule();
@@ -178,7 +196,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       }
       client = c;
       try {
-        await answered(c.connect());
+        await answered(c, c.connect());
       } catch (err) {
         if (client === c) client = undefined; // a late rejection must not clear a newer client
         drop(c);
@@ -223,12 +241,14 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       async start(name) {
         let c: ListenClient | undefined;
         try {
-          c = await connect();
+          const connected = connect();
+          c = client; // set at once: known even if it is lost before it is connected
+          c = await connected;
           await listen(c, name);
         } catch (err) {
           // Lost meanwhile: the readers were told then, and the reconnection LISTENs to this
           // channel too. A late answer of the old connection must not fail them again.
-          if (c && client !== c && canReconnect && !closed) return;
+          if (c && reported.has(c) && canReconnect && !closed) return;
           if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
           throw err;
         }
@@ -252,7 +272,14 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       const c = client ?? (await connecting?.catch(() => undefined));
       client = undefined;
       connecting = undefined;
-      if (c) await c.end();
+      if (!c) return;
+      const ended = c.end();
+      // Still waiting for an answer: nothing more to say, and `end` might wait for it forever.
+      if (waiting.get(c)) destroySocket(c);
+      await inHeartbeat(ended).catch((err: unknown) => {
+        if (!(err instanceof NoAnswer)) throw err;
+        destroySocket(c);
+      });
     },
   };
 }

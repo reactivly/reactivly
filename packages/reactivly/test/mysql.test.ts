@@ -446,6 +446,52 @@ describe("createMysqlListener, triggers mode", () => {
     await reader.stop();
   });
 
+  it("readers that come and go do not add reads while the server is silent", async () => {
+    let reads = 0;
+    const listener = triggers({
+      heartbeat: { timeout: 500 },
+      query: () => {
+        reads++;
+        return new Promise(() => {});
+      },
+    });
+    const failed = (reader: ReturnType<typeof observe>) => () => reader.states.at(-1)?.status === "error";
+    const first = observe(listener, items);
+    await until(failed(first));
+    await first.stop();
+    const before = reads;
+    for (let i = 0; i < 4; i++) {
+      const reader = observe(listener, items);
+      await until(failed(reader));
+      await reader.stop();
+    }
+    expect(reads).toBe(before);
+  });
+
+  it("the lost read of a reader that left does not pause the others", async () => {
+    let reads = 0;
+    const listener = triggers({
+      heartbeat: { timeout: 300 },
+      query: async () => {
+        if (++reads === 1) await new Promise(() => {});
+        return [{ tbl: "items", version: 1 }];
+      },
+    });
+    const gone = observe(listener, items);
+    await until(() => reads === 1);
+    await gone.stop();
+    const reader = observe(listener, items);
+    await until(() => reads >= 3);
+    await sleep(350); // the first read is given up on
+    const before = reads;
+    const runs = reader.runs();
+    await sleep(200);
+    expect(reads).toBeGreaterThan(before);
+    expect(reader.runs()).toBe(runs);
+    expect(reader.states.some((s) => s.status === "error")).toBe(false);
+    await reader.stop();
+  });
+
   it("the query of the README gives up dead connections, and recovers", async () => {
     const network = await relay();
     const pool = mysql.createPool({ ...connection(), port: network.port, connectionLimit: 2 });

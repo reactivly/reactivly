@@ -2,6 +2,16 @@ import { flush } from "@solidjs/signals";
 
 export const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Waits for a condition, however slow the machine. */
+export async function until(condition: () => boolean, ms = 4000) {
+  const end = performance.now() + ms;
+  while (!condition()) {
+    if (performance.now() > end) throw new Error(`Not true within ${ms} ms: ${condition}`);
+    await tick(5);
+  }
+  await settle();
+}
+
 /** Let timers, microtasks and Solid's queue drain. */
 export async function settle(ms = 0) {
   if (ms) await tick(ms);
