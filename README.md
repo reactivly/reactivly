@@ -426,6 +426,11 @@ Failures give readers the error with their last value, then recover by themselve
 is reopened while something is read (`reconnect`, as for `createPgListener`), then every reader re-runs. In
 `"triggers"` mode the polling goes on, and the first read that succeeds re-runs every reader.
 
+A connection that died without a word is noticed too (`heartbeat`, as for `createPgListener`). In `"binlog"` mode, the
+server sends a sign of life every 30 s when it has nothing else to send, and a stream silent for about 40 s is replaced.
+In `"triggers"` mode, a `query` without an answer in 10 s is an error, and the next ones go on. It cannot be cancelled
+from here: a timeout in your `query` frees its connection.
+
 ## Patterns
 
 Everything else is plain Solid:

@@ -8,9 +8,10 @@ import {
   tableName,
   type TableRef,
 } from "../shared/tables.js";
+import { heartbeatDelays, inTime, NoAnswer, type HeartbeatOptions } from "../shared/heartbeat.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
-export type { ReconnectOptions, TableRef };
+export type { HeartbeatOptions, ReconnectOptions, TableRef };
 
 /** The subset of `pg.Client` the listener needs. */
 export interface ListenClient {
@@ -52,15 +53,6 @@ export type PgListenerConfig = (
    */
   heartbeat?: HeartbeatOptions | false;
 };
-
-export interface HeartbeatOptions {
-  /** Time between two checks, in ms. Defaults to 30 000. */
-  interval?: number;
-  /** Longest wait for an answer, also to connect and to LISTEN, in ms. Defaults to 10 000. */
-  timeout?: number;
-}
-
-class NoAnswer extends Error {}
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
 export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
@@ -121,26 +113,16 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   let lostFor: unknown; // the error that ended the connection for good
   let closed = false;
 
-  const { interval = 30_000, timeout = 10_000 } = config.heartbeat || {};
+  const heartbeat = heartbeatDelays(config.heartbeat);
   let beat: ReturnType<typeof setTimeout> | undefined;
 
-  /** Rejects with {@link NoAnswer} when `answer` takes longer than the heartbeat timeout. */
-  const inTime = <T>(answer: Promise<T>): Promise<T> => {
-    if (config.heartbeat === false) return answer;
-    let timer: ReturnType<typeof setTimeout>;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        // One more turn: after a blocked event loop, the answer may be there, not read yet.
-        timer = setTimeout(() => reject(new NoAnswer("The PostgreSQL listener connection does not answer")), 0);
-      }, timeout);
-    });
-    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
-  };
+  const answered = <T>(answer: Promise<T>) =>
+    inTime(answer, heartbeat?.timeout, "The PostgreSQL listener connection does not answer");
 
   /** Sends a query on the connection, which is lost if it does not answer. */
   const ask = async (c: ListenClient, sql: string) => {
     try {
-      await inTime(c.query(sql));
+      await answered(c.query(sql));
     } catch (err) {
       if (err instanceof NoAnswer) lost(c, err);
       throw err;
@@ -148,14 +130,14 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   };
 
   const scheduleBeat = (c: ListenClient) => {
-    if (config.heartbeat === false || client !== c) return;
+    if (!heartbeat || client !== c) return;
     clearTimeout(beat);
     beat = setTimeout(async () => {
       // Any answer will do, even an error. Without readers, a sleeping database is left alone:
       // the LISTEN of the next reader checks the connection.
       if (channels.active().length > 0) await ask(c, "SELECT 1").catch(() => {});
       scheduleBeat(c);
-    }, interval);
+    }, heartbeat.interval);
   };
 
   const lost = (c: ListenClient, err: unknown) => {
@@ -189,7 +171,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       }
       client = c;
       try {
-        await inTime(c.connect());
+        await answered(c.connect());
       } catch (err) {
         if (client === c) client = undefined; // a late rejection must not clear a newer client
         c.end().catch(() => {});

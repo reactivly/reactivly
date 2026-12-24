@@ -219,7 +219,7 @@ describe("createPgListener", () => {
 
   it.each(["between two runs", "during a run"])("a live query reports a connection lost %s", async (when) => {
     const pool = clients();
-    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: { minDelay: 150 } });
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: { minDelay: 500 } });
     const items$ = listener.table(items);
     let runs = 0;
     const list = createLiveQuery(async () => {
@@ -238,7 +238,7 @@ describe("createPgListener", () => {
     pool.last().fail(new Error("connection lost"));
     await settle(60);
     expect(reader.last()).toEqual({ status: "error", error: { message: "connection lost" }, value: runs });
-    await settle(250);
+    await settle(800);
     expect(pool.made).toHaveLength(2);
     expect(reader.last()).toEqual({ status: "ready", value: runs, refreshing: false }); // back: run again
     await reader.stop();
