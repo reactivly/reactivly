@@ -43,6 +43,8 @@ const rules = {
   "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|client|react|vue|shared)\//] },
   // Client sub-paths: no Node, no Solid, nothing from the core at run time (react and vue may use client).
   "./client": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|eslint|react|vue|shared)\//] },
+  // Test tools: the core, the client and the shared code. No other entry may import them.
+  "./testing": { forbid: [/^(?!@solidjs\/signals$)/], files: [/\/(pg|fs|sqlite|mysql|eslint|react|vue)\//] },
   "./vue": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^react/, /^@solidjs\/signals/], files: [/\/(pg|fs|sqlite|mysql|eslint|react|core|shared)\//] },
 };
 
@@ -72,6 +74,7 @@ step("import graph of each entry", () => {
     const { files, bare } = graph(join(pkgDir, target.default));
     for (const spec of bare)
       if (rule.forbid.some((re) => re.test(spec))) problems.push(`${entry} imports "${spec}"`);
+    if (entry !== "./testing" && files.some((file) => file.includes("/testing/"))) problems.push(`${entry} reaches the test tools`);
     for (const file of files)
       if (rule.files.some((re) => re.test(file))) problems.push(`${entry} reaches ${file}`);
   }
@@ -108,8 +111,9 @@ try {
        import { createMysqlListener } from "${pkg.name}/mysql";
        import reactivly from "${pkg.name}/eslint";
        import { applyLiveUpdate, liveStates } from "${pkg.name}/client";
+       import { createTestSource, watchLive } from "${pkg.name}/testing";
        if (typeof reactivly.configs.recommended !== "object") throw new Error("bad eslint plugin");
-       if ([live, watchFile, createSqliteListener, createMysqlListener, applyLiveUpdate, liveStates].some((f) => typeof f !== "function")) throw new Error("bad exports");
+       if ([live, watchFile, createSqliteListener, createMysqlListener, applyLiveUpdate, liveStates, createTestSource, watchLive].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
        if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");

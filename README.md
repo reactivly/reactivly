@@ -608,6 +608,30 @@ Inside an effect it does not help, since a flush is already going on: use the va
 1. **Reads after an `await` are not tracked.** Read your signals at the top of an async compute, before the first `await`; it then re-runs when they change. This is how every synchronous-tracking signal library works. The ESLint rule `reactivly/no-read-after-await` reports them.
 2. **Do not throw from the effect phase of your own `createEffect`.** Without an error boundary, Solid halts the whole reactive system, and on a server that means every client. `live` does not expose you to this; your own effects should catch their errors.
 
+## Testing your live queries
+
+`@reactivly/core/testing` replaces the database: a source triggered by hand, and a way to wait for the next value.
+It works with any test runner.
+
+```ts
+import { createTestSource, watchLive } from "@reactivly/core/testing";
+
+const source = createTestSource();             // in place of createPgListener(…), or of MySQL and SQLite
+const posts = watchLive(() => postsByLength(5));
+expect(await posts.next()).toEqual([]);
+
+rows.push({ id: 1, name: "a long name" });     // your fake data
+source.change(items);                          // what reads the table runs again
+expect(await posts.next()).toHaveLength(1);    // rejects after 1 s without a new value
+await posts.stop();
+```
+
+- `source`: `table()` and `channel()` as a listener has them, then `change(table)`, `change(table, { by, value })`, `notify(channel)`, `fail(error)` and `recover()`.
+- `watchLive(read, { timeout })` takes a reactive read, or the stream of a procedure (`await caller.posts()` with a tRPC caller, patches applied). `next(match?)` gives each value once, in order; `nextState(match?)` does the same for loading and error states; `states` holds them all.
+- A stream waiting for its next value stops with its own signal: give one to your caller (`createCaller(ctx, { signal })`).
+
+To test the triggers themselves, use a real database: [`embedded-postgres`](https://www.npmjs.com/package/embedded-postgres) starts one without Docker.
+
 ## Under load
 
 [bench/](bench/README.md) measures the database → server part with up to 10,000 subscriptions. In short:
@@ -631,8 +655,9 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/eslint` | — (an ESLint plugin, imports nothing) |
 | `@reactivly/core/client` | — (browser or any runtime: no Node, no Solid) |
 | `@reactivly/core/react` | `react` |
+| `@reactivly/core/testing` | `@solidjs/signals` (for your tests only) |
 
-`pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react`, which builds on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.
+`pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react` and `testing`, which build on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.
 
 ## Examples
 
@@ -653,7 +678,7 @@ The repository uses pnpm 12 (pinned in `packageManager`; Corepack or any recent 
 pnpm install
 pnpm lint
 pnpm typecheck       # builds reactivly, then typechecks every package
-pnpm test            # Solid contract tests, live, sessions, pg, sqlite, mysql and fs (downloads MySQL once)
+pnpm test            # every test: real sockets, SQLite files, embedded Postgres and MySQL (downloaded once)
 pnpm --filter @reactivly/bench load   # load test, see bench/README.md
 pnpm check:package   # published shape: import graph, publint, attw, install without optional peers
 ```
