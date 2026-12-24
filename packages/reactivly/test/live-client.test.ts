@@ -304,6 +304,29 @@ describe("createLiveClient", () => {
     client.close();
   });
 
+  it("close(), stop or restart() from `when`", () => {
+    for (const action of ["close", "stop", "restart"] as const) {
+      const env = setup({ retry: { when: (): boolean => (act(), true) } });
+      const followed: { stop(): void } = env.follow();
+      const act = () => (action === "stop" ? followed.stop() : env.client[action]());
+      env.last().on.onError(new Error("refused"));
+      if (action === "restart") env.last().on.onData(ready(1));
+      vi.advanceTimersByTime(3000);
+      expect(env.subs.map((s) => s.open)).toEqual(action === "restart" ? [false, true] : [false]);
+      env.client.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("sees a hole of a list being filled", () => {
+    const { last, follow } = setup<unknown[]>();
+    const { states } = follow();
+    last().on.onData(ready(new Array(1)));
+    last().on.onData(ready([1]));
+    expect(states.at(-1)).toEqual(ready([1]));
+  });
+
   it("close() stops everything, and nothing starts again", () => {
     const { client, subs, connections, follow } = setup();
     follow();

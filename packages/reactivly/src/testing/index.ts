@@ -54,8 +54,8 @@ export function createTestSource(): TestSource {
   /** Set while the source is down: what is read meanwhile fails too, as with a real listener. */
   let down: { error: unknown } | undefined;
   const channels = createChannels({
-    start() {
-      if (down) throw down.error;
+    start(_, fail) {
+      if (down) fail(down.error); // at once: thrown, it would come after a recover() done meanwhile
     },
     stop() {},
   });

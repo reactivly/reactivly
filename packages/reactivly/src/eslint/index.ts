@@ -202,7 +202,7 @@ const noReadAfterAwait = {
       return [];
     };
     const calls: { node: Node; name: string; direct: boolean }[] = [];
-    const pauses: { node: Node; end: number }[] = [];
+    const pauses: { node: Node; end: number; loop?: boolean }[] = [];
     const starts = (node: Node) => node.range![0];
 
     return {
@@ -234,7 +234,7 @@ const noReadAfterAwait = {
         pauses.push({ node, end: node.range![1] }); // what it awaits is read before the pause
       },
       ForOfStatement(node: Node & { await?: boolean; right: Node }) {
-        if (node.await) pauses.push({ node: node.right, end: node.right.range![1] });
+        if (node.await) pauses.push({ node: node.right, end: node.right.range![1], loop: true });
       },
       CallExpression(node: CallExpression) {
         const { callee } = node;
@@ -257,8 +257,9 @@ const noReadAfterAwait = {
           if (!fn || call?.type !== "CallExpression" || call.arguments?.[0] !== fn) continue;
           if (call.callee.type !== "Identifier" || !declarations(call.callee).some((d) => tracked.has(d))) continue;
           const late = pauses.some(
-            // Before the call, or in its arguments: they are waited for, then it is called.
-            (p) => (p.end <= starts(node) || within(p.node, node)) && fns.includes(suspended(p.node)!) && follows(p.node, node),
+            // Before the call, or in its arguments: they are waited for, then it is called. What a
+            // `for await` goes through is read before its first pause.
+            (p) => (p.end <= starts(node) || (!p.loop && within(p.node, node))) && fns.includes(suspended(p.node)!) && follows(p.node, node),
           );
           if (late) context.report({ node, messageId: "late", data: { name } });
         }

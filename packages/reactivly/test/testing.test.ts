@@ -58,6 +58,20 @@ describe("createTestSource", () => {
     await later.stop();
   });
 
+  it("recover() right after a reader came leaves it no error", async () => {
+    // At each step between the first read and the end of the start of the channel.
+    for (let steps = 0; steps < 8; steps++) {
+      const source = createTestSource();
+      source.fail(new Error("down"));
+      const watched = watchLive(() => source.channel("a")());
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      source.recover();
+      await settle(5);
+      expect(watched.state).toMatchObject({ status: "ready" });
+      await watched.stop();
+    }
+  });
+
   it("targets the readers of a value, as the PostgreSQL listener", async () => {
     const source = createTestSource();
     const runs = { ann: 0, bob: 0, all: 0 };

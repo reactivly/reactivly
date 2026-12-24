@@ -8,7 +8,7 @@ import {
 import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
 import { counters } from "./stats.js";
-import { read, track } from "./stores.js";
+import { read, track, updateRead } from "./stores.js";
 import { withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
@@ -132,20 +132,22 @@ export async function* live<T>(
       ? { status: "ready", value: lastValue.value, refreshing: true }
       : { status: "loading" };
 
+  /** The first read happens at once, not in an update. */
+  let updating = false;
   const dispose = createRoot((dispose) => {
     const loading = createLoadingBoundary(
       (): LiveState<T> => {
         notLoaded = false;
         let value: T;
         try {
-          value = read(tracked);
+          value = read(tracked, updating);
         } catch (error) {
           // `fn` failed on the `undefined` of a live query not loaded yet (`.length`…).
           if (notLoaded) return waitingState();
           throw error;
         }
         if (notLoaded) return waitingState();
-        return { status: "ready", value, refreshing: isPending(() => track(tracked)) };
+        return { status: "ready", value, refreshing: isPending(() => track(tracked, updating)) };
       },
       (): LiveState<T> => ({ status: "loading" })
     );
@@ -154,12 +156,14 @@ export async function* live<T>(
       (error): LiveState<T> => ({ status: "error", error: formatError(error()) })
     );
     createEffect(view, (state) => {
+      updateRead(); // effects run after every read of the update
       if (state.status === "ready") lastValue = { value: state.value };
       if (state.status === "error" && lastValue) state = { ...state, value: lastValue.value };
       push(state);
     });
     return dispose;
   });
+  updating = true;
 
   // With `key`: the value the consumer has, the base of the next patch. Computed here, for
   // the states actually sent, since a slow consumer skips some. A copy: rows of a plain

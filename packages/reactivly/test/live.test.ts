@@ -5,6 +5,7 @@ import {
   createRoot,
   createSignal,
   createStore,
+  flush,
   onCleanup,
 } from "@solidjs/signals";
 import { applyLiveUpdate } from "../src/client/index.js";
@@ -313,6 +314,32 @@ describe("live over store rows held by plain values", () => {
     ctrl.abort();
     await done;
     expect(states.at(-1)).toMatchObject({ value: { box: { row: { name: "A" } } } });
+  });
+
+  it("sees a store put in place just after a read, in the same turn", async () => {
+    for (const settled of [false, true]) {
+      const [store, setStore] = setup();
+      const box: { row?: Row } = {};
+      const [version, setVersion] = createSignal(0);
+      const ctrl = new AbortController();
+      const read = () => live(() => (version(), box), { signal: ctrl.signal });
+      const first = collect(read());
+      if (settled) {
+        await settle();
+        flush(() => setVersion(1)); // read again, then changed before the end of the turn
+      }
+      box.row = store.list[0];
+      const second = collect(read()); // a new reader
+      flush(() => setVersion(2));
+      await settle();
+      const before = [first, second].map((r) => r.states.length);
+      setStore((s) => void (s.list[0]!.name = "changed"));
+      await settle();
+      ctrl.abort();
+      await Promise.all([first.done, second.done]);
+      expect([first, second].map((r, i) => r.states.length > before[i]!)).toEqual([true, true]);
+      expect(second.states.at(-1)).toMatchObject({ value: { row: { name: "changed" } } });
+    }
   });
 
   it("keeps the length of a list, and a __proto__ key", async () => {

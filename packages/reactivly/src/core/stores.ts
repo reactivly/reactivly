@@ -16,13 +16,18 @@ function isContainer(value: object): boolean {
 }
 
 /**
- * Values known to hold no store. Only for the current turn, since a value can be changed in place
- * later: a shared value read by thousands of subscribers in one update is searched once.
+ * Values known to hold no store: one read by thousands of subscribers in an update is searched
+ * once. Only for that update, since a value can be changed in place just after.
  */
 let without: WeakSet<object> | undefined;
 
-function holdsStore(root: object): boolean {
-  if (without?.has(root)) return false;
+/** To call once the readers of an update have all read, before anything else can run. */
+export function updateRead() {
+  without = undefined;
+}
+
+function holdsStore(root: object, updating: boolean): boolean {
+  if (updating && without?.has(root)) return false;
   const seen = new Set<object>([root]);
   for (const container of seen) {
     for (const item of Array.isArray(container) ? container : Object.values(container)) {
@@ -31,9 +36,10 @@ function holdsStore(root: object): boolean {
       if (isContainer(item)) seen.add(item);
     }
   }
+  if (!updating) return false;
   if (!without) {
     without = new WeakSet();
-    queueMicrotask(() => (without = undefined));
+    queueMicrotask(updateRead); // if no reader got as far as calling it
   }
   without.add(root);
   return false;
@@ -51,16 +57,19 @@ function copyWithSnapshots(value: unknown, copies: Map<object, unknown>): unknow
   return copy;
 }
 
-/** Reads a value; stores and projections are read deeply, so every key is tracked. */
-export function track<T>(fn: () => T): T {
+/**
+ * Reads a value; stores and projections are read deeply, so every key is tracked. `updating`: in
+ * an update of Solid, whose readers all read before `updateRead()`.
+ */
+export function track<T>(fn: () => T, updating: boolean): T {
   const value = fn();
   if (!isObject(value)) return value;
-  if (!isStore(value) && isContainer(value) && holdsStore(value)) return copyWithSnapshots(value, new Map()) as T;
+  if (!isStore(value) && isContainer(value) && holdsStore(value, updating)) return copyWithSnapshots(value, new Map()) as T;
   return deep(value);
 }
 
 /** Tracked read, as a plain value safe to send (stores are snapshotted). */
-export function read<T>(fn: () => T): T {
-  const value = track(fn);
+export function read<T>(fn: () => T, updating: boolean): T {
+  const value = track(fn, updating);
   return isObject(value) ? (snapshot(value) as T) : value;
 }

@@ -23,9 +23,10 @@ export const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 export interface ChannelHooks {
   /**
    * Returns a promise when observing takes time: the readers re-run once it resolves, since
-   * they read their data before, and a change made in between was not notified.
+   * they read their data before, and a change made in between was not notified. `fail` gives
+   * them an error at once; a throw or a rejection does it a moment later.
    */
-  start(name: string): void | Promise<unknown>;
+  start(name: string, fail: (err: unknown) => void): void | Promise<unknown>;
   stop(name: string): void | Promise<unknown>;
 }
 
@@ -115,7 +116,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             sinks.set(name, sink);
             Promise.resolve()
               .then(async () => {
-                const starting = hooks.start(name);
+                const starting = hooks.start(name, sink.fail);
                 if (!starting) return;
                 await starting;
                 // Not after a failure meanwhile: the readers keep the error until the source recovers.

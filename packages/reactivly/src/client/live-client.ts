@@ -70,7 +70,7 @@ function sameContent(a: unknown, b: unknown): boolean {
   if (!isObject(a) || !isObject(b)) return false;
   const proto = Object.getPrototypeOf(a) as unknown;
   if (proto !== Object.getPrototypeOf(b)) return false;
-  if (Array.isArray(a)) return a.length === (b as unknown as unknown[]).length && a.every((v, i) => sameContent(v, b[i]));
+  if (Array.isArray(a)) return a.length === (b as unknown as unknown[]).length && a.findIndex((v, i) => !sameContent(v, b[i])) < 0; // sees holes
   if (a instanceof Date) return a.getTime() === (b as unknown as Date).getTime();
   if (proto !== Object.prototype && proto !== null) return false;
   const keys = Object.keys(a);
@@ -201,12 +201,11 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       const ended = (error: unknown, failed: boolean, how: End = "over") => {
         const worked = valueOf(received) !== undefined;
         halt(how);
-        if (failed || !worked) {
-          const mine = turn;
-          show({ status: "error", error: { message: messageOf(error) }, ...valueOf(shown) });
-          if (mine !== turn) return; // stopped or restarted by `onState`
-        }
+        const mine = turn;
+        if (failed || !worked) show({ status: "error", error: { message: messageOf(error) }, ...valueOf(shown) });
+        if (mine !== turn) return; // stopped or restarted by `onState`
         if (failed && retry.when && !retry.when(error)) return;
+        if (mine !== turn) return; // or by `when`
         // Not after a first value alone: a server failing right after it would be called in a loop.
         if (worked && Date.now() - startedAt > delay) delay = minDelay;
         timer = setTimeout(begin, delay * (0.75 + Math.random() * 0.5));
