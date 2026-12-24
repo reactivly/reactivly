@@ -319,6 +319,27 @@ describe("createLiveClient", () => {
     }
   });
 
+  it("close() or restart() from unsubscribe", () => {
+    for (const action of ["close", "restart"] as const) {
+      const { client, start, subs, last } = setup();
+      let act = true;
+      client.follow<number>(
+        (c, on) => {
+          const { unsubscribe } = start(c, on);
+          return { unsubscribe: () => (unsubscribe(), act && ((act = false), client[action]())) };
+        },
+        () => {}
+      );
+      last().on.onError(new Error("refused"));
+      if (action === "restart") last().on.onData(ready(1));
+      vi.advanceTimersByTime(60_000);
+      expect(subs.map((s) => s.open)).toEqual(action === "restart" ? [false, true] : [false]);
+      client.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("sees a hole of a list being filled", () => {
     const { last, follow } = setup<unknown[]>();
     const { states } = follow();

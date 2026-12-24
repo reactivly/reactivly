@@ -84,6 +84,12 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   const pending = new Set<string>();
   let window: ReturnType<typeof setTimeout> | undefined;
   let reconnects = 0;
+  /** The source failed, and nothing worked since. */
+  let down = false;
+  const cameBack = () => {
+    if (down) reconnects++;
+    down = false;
+  };
 
   const flushPending = () => {
     window = undefined;
@@ -111,7 +117,11 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             next(state);
             const sink = {
               bump: () => next((state = { version: state.version + 1 })),
-              fail: (err: unknown) => next((state = { version: state.version, error: { value: err } })),
+              fail: (err: unknown) => {
+                if (sinks.get(name) !== sink) return; // its readers left: it says nothing of the source now
+                down = true;
+                next((state = { version: state.version, error: { value: err } }));
+              },
             };
             sinks.set(name, sink);
             Promise.resolve()
@@ -120,7 +130,9 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
                 if (!starting) return;
                 await starting;
                 // Not after a failure meanwhile: the readers keep the error until the source recovers.
-                if (sinks.get(name) === sink && !state.error) notify(name);
+                if (sinks.get(name) !== sink || state.error) return;
+                cameBack(); // by itself, when the readers of the failure all left
+                notify(name);
               })
               .catch((err: unknown) => sink.fail(err));
             return () => {
@@ -157,6 +169,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
     channel,
     notify,
     fail: (err) => {
+      down = true;
       // Notifications batched before the failure must not clear it: only later ones, or recover().
       clearTimeout(window);
       window = undefined;
@@ -164,7 +177,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.fail(err));
     },
     recover: () => {
-      reconnects++;
+      cameBack();
       // Pending batched notifications are covered by this re-run.
       clearTimeout(window);
       window = undefined;

@@ -56,11 +56,35 @@ describe("stats() of a listener", () => {
     await settle();
     channels.fail(new Error("down"));
     channels.recover();
+    channels.recover(); // already back
     await settle();
     expect(channels.stats()).toEqual({ channels: 1, reconnects: 1 });
     ctrl.abort();
     await done;
     await settle();
     expect(channels.stats()).toEqual({ channels: 0, reconnects: 1 });
+  });
+
+  it("ignores the late failure of a reader that left", async () => {
+    let refuse!: (error: Error) => void;
+    const starts = [new Promise((_, reject) => (refuse = reject)), Promise.resolve()];
+    const channels = createChannels({ start: () => starts.shift(), stop() {} });
+    const read = (name: string) => {
+      const ctrl = new AbortController();
+      const done = (async () => {
+        for await (const s of liveStream(channels.channel(name), { signal: ctrl.signal })) void s;
+      })();
+      return () => (ctrl.abort(), done);
+    };
+    const stop = read("a");
+    await settle();
+    await stop();
+    await settle();
+    refuse(new Error("too late"));
+    await settle();
+    const stopOther = read("b");
+    await settle();
+    expect(channels.stats()).toEqual({ channels: 1, reconnects: 0 });
+    await stopOther();
   });
 });
