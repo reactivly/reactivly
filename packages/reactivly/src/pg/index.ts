@@ -44,7 +44,23 @@ export type PgListenerConfig = (
    * default. `false` gives up at the first loss. Needs `connectionString` or a client function.
    */
   reconnect?: ReconnectOptions | false;
+  /**
+   * Detects a connection that died without a word (network cut, firewall dropping idle
+   * connections): nothing tells it from a database without writes. While someone reads, a
+   * `SELECT 1` is sent every `interval`; a connection that does not answer within `timeout` is
+   * lost, as above. `false` trusts the connection.
+   */
+  heartbeat?: HeartbeatOptions | false;
 };
+
+export interface HeartbeatOptions {
+  /** Time between two checks, in ms. Defaults to 30 000. */
+  interval?: number;
+  /** Longest wait for an answer, also to connect and to LISTEN, in ms. Defaults to 10 000. */
+  timeout?: number;
+}
+
+class NoAnswer extends Error {}
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
 export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
@@ -105,8 +121,46 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   let lostFor: unknown; // the error that ended the connection for good
   let closed = false;
 
+  const { interval = 30_000, timeout = 10_000 } = config.heartbeat || {};
+  let beat: ReturnType<typeof setTimeout> | undefined;
+
+  /** Rejects with {@link NoAnswer} when `answer` takes longer than the heartbeat timeout. */
+  const inTime = <T>(answer: Promise<T>): Promise<T> => {
+    if (config.heartbeat === false) return answer;
+    let timer: ReturnType<typeof setTimeout>;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // One more turn: after a blocked event loop, the answer may be there, not read yet.
+        timer = setTimeout(() => reject(new NoAnswer("The PostgreSQL listener connection does not answer")), 0);
+      }, timeout);
+    });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+  };
+
+  /** Sends a query on the connection, which is lost if it does not answer. */
+  const ask = async (c: ListenClient, sql: string) => {
+    try {
+      await inTime(c.query(sql));
+    } catch (err) {
+      if (err instanceof NoAnswer) lost(c, err);
+      throw err;
+    }
+  };
+
+  const scheduleBeat = (c: ListenClient) => {
+    if (config.heartbeat === false || client !== c) return;
+    clearTimeout(beat);
+    beat = setTimeout(async () => {
+      // Any answer will do, even an error. Without readers, a sleeping database is left alone:
+      // the LISTEN of the next reader checks the connection.
+      if (channels.active().length > 0) await ask(c, "SELECT 1").catch(() => {});
+      scheduleBeat(c);
+    }, interval);
+  };
+
   const lost = (c: ListenClient, err: unknown) => {
     if (closed || client !== c) return;
+    clearTimeout(beat);
     client = undefined;
     connecting = undefined;
     c.end().catch(() => {});
@@ -135,12 +189,13 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       }
       client = c;
       try {
-        await c.connect();
+        await inTime(c.connect());
       } catch (err) {
         if (client === c) client = undefined; // a late rejection must not clear a newer client
         c.end().catch(() => {});
         throw err;
       }
+      scheduleBeat(c);
       return c;
     })().catch((err: unknown) => {
       if (connecting === attempt) connecting = undefined;
@@ -151,8 +206,8 @@ export function createPgListener(config: PgListenerConfig): PgListener {
 
   /** LISTENs to a channel, unless its last reader left meanwhile (its UNLISTEN may have run first). */
   const listen = async (c: ListenClient, name: string) => {
-    await c.query(`LISTEN ${quoteIdent(name)}`);
-    if (!channels.active().includes(name)) await c.query(`UNLISTEN ${quoteIdent(name)}`);
+    await ask(c, `LISTEN ${quoteIdent(name)}`);
+    if (!channels.active().includes(name)) await ask(c, `UNLISTEN ${quoteIdent(name)}`);
   };
 
   /** Reconnects, listens to every channel read now, then re-runs every reader. */
@@ -186,7 +241,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       },
       async stop(name) {
         if (channels.active().length === 0) retry.cancel();
-        if (client) await client.query(`UNLISTEN ${quoteIdent(name)}`);
+        if (client) await ask(client, `UNLISTEN ${quoteIdent(name)}`);
       },
     },
     { batch: config.batch ?? 10 }
@@ -197,6 +252,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     channel: channels.channel,
     async close() {
       closed = true;
+      clearTimeout(beat);
       retry.cancel();
       channels.clear();
       const c = client ?? (await connecting?.catch(() => undefined));
