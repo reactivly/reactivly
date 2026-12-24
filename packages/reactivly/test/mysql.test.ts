@@ -199,15 +199,19 @@ describe("createMysqlListener, binlog mode", () => {
   });
 
   it("groups a burst of commits into one re-run per batch window", async () => {
-    const listener = binlog({ batch: 300 });
+    const batch = 500;
+    const listener = binlog({ batch });
     const reader = observe(listener, items);
     await reader.started();
     await sleep(200);
 
+    const start = performance.now();
     for (let i = 0; i < 20; i++) await app.query("INSERT INTO items (name) VALUES (?)", [`row ${i}`]);
-    await until(() => reader.runs() === 2);
-    await sleep(400);
-    expect(reader.runs()).toBe(2);
+    // One window in general, more when a busy machine takes longer to insert.
+    const windows = 1 + Math.floor((performance.now() - start) / batch);
+    await until(() => reader.runs() >= 2);
+    await sleep(batch + 300);
+    expect(reader.runs() - 1).toBeLessThanOrEqual(windows);
 
     await reader.stop();
   });
@@ -296,7 +300,7 @@ describe("createMysqlListener, binlog mode", () => {
       network.mute();
       await app.query("INSERT INTO items (name) VALUES ('missed')");
       await until(() => reader.states.some((s) => s.status === "error"));
-      expect(reader.states.at(-1)).toMatchObject({ error: { message: "The MySQL binlog stream does not answer" } });
+      expect(reader.states.find((s) => s.status === "error")).toMatchObject({ error: { message: "The MySQL binlog stream does not answer" } });
       await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
       await app.query("INSERT INTO items (name) VALUES ('after')");
       await until(() => reader.runs() === 3);
@@ -414,23 +418,64 @@ describe("createMysqlListener, triggers mode", () => {
 
   it("a read without an answer does not stop the polling", async () => {
     let silent = false;
+    let held = 0;
     const listener = triggers({
       heartbeat: { timeout: 100 },
       query: async (sql: string) => {
-        if (silent) await new Promise(() => {});
-        return (await app.query(sql))[0] as unknown[];
+        const [rows] = await app.query(sql);
+        if (silent) {
+          held++; // also a read already sent when the silence begins
+          await new Promise(() => {});
+        }
+        return rows as unknown[];
       },
     });
     const reader = observe(listener, items);
     await reader.started();
     await sleep(150);
     silent = true;
+    await until(() => held === 1);
     await app.query("INSERT INTO items (name) VALUES ('missed')");
     await until(() => reader.states.some((s) => s.status === "error"));
     expect(reader.states.at(-1)).toMatchObject({ error: { message: "The MySQL server does not answer" } });
+    await sleep(1000);
+    // Each may hold a connection: 100, 200, 400 ms between them, not one per 50 ms interval.
+    expect(held).toBeLessThanOrEqual(5);
     silent = false;
     await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
     await reader.stop();
+  });
+
+  it("the query of the README gives up dead connections, and recovers", async () => {
+    const network = await relay();
+    const pool = mysql.createPool({ ...connection(), port: network.port, connectionLimit: 2 });
+    try {
+      const listener = triggers({
+        query: async (sql: string) => {
+          const conn = await pool.getConnection();
+          try {
+            const [rows] = await conn.query({ sql, timeout: 200 });
+            conn.release();
+            return rows as unknown[];
+          } catch (err) {
+            conn.destroy();
+            throw err;
+          }
+        },
+      });
+      const reader = observe(listener, items);
+      await reader.started();
+      await sleep(150);
+      network.mute();
+      await app.query("INSERT INTO items (name) VALUES ('missed')");
+      await until(() => reader.states.some((s) => s.status === "error"));
+      await until(() => reader.states.at(-1)?.status === "ready" && reader.runs() === 2);
+      expect(network.open()).toBeLessThanOrEqual(2);
+      await reader.stop();
+    } finally {
+      pool.end().catch(() => {});
+      network.close();
+    }
   });
 
   it("reports a table without triggers", async () => {

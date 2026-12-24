@@ -237,10 +237,42 @@ describe("createPgListener", () => {
     }
     pool.last().fail(new Error("connection lost"));
     await settle(60);
-    expect(reader.last()).toEqual({ status: "error", error: { message: "connection lost" }, value: runs });
+    // The last value it showed: one computed during the failure is not shown as up to date.
+    expect(reader.last()).toEqual({ status: "error", error: { message: "connection lost" }, value: 2 });
     await settle(800);
     expect(pool.made).toHaveLength(2);
     expect(reader.last()).toEqual({ status: "ready", value: runs, refreshing: false }); // back: run again
+    await reader.stop();
+    await listener.close();
+  });
+
+  it("a live query that never ends does not hide a lost connection", async () => {
+    const pool = clients();
+    const listener = createPgListener({ client: pool.make, batch: 0, reconnect: { minDelay: 300 } });
+    const items$ = listener.table(items);
+    let runs = 0;
+    let release: (() => void) | undefined;
+    const list = createLiveQuery(async () => {
+      items$();
+      const run = ++runs;
+      if (run === 3) await new Promise<void>((r) => (release = r));
+      return run;
+    });
+    const reader = observeChannel(() => list());
+    await settle(20);
+    pool.last().notify("items_changes");
+    await settle();
+    expect(runs).toBe(3); // in flight
+    pool.last().fail(new Error("connection lost"));
+    await settle();
+    const down = { status: "error", error: { message: "connection lost" } };
+    expect(reader.last()).toEqual({ ...down, value: 2 });
+    release!(); // its result does not hide the error either
+    await settle();
+    expect(reader.last()).toMatchObject(down);
+    await settle(700);
+    expect(pool.made).toHaveLength(2);
+    expect(reader.last()).toEqual({ status: "ready", value: runs, refreshing: false });
     await reader.stop();
     await listener.close();
   });
@@ -480,6 +512,70 @@ describe("createPgListener", () => {
       pool.last().notify("a");
       await settle();
       expect(reader.last()).toMatchObject({ value: 3 });
+      await reader.stop();
+      await listener.close();
+    });
+
+    it("the driver giving up on the check first is a loss too", async () => {
+      const pool = clients();
+      const listener = createPgListener({
+        client: pool.make,
+        batch: 0,
+        reconnect: fast,
+        heartbeat: { interval: 20, timeout: 5000 },
+      });
+      const reader = observeChannel(listener.channel("a"));
+      await settle();
+      pool.last().query = async () => {
+        await tick(10);
+        throw new Error("Query read timeout"); // `query_timeout` of pg: neither "error" nor "end"
+      };
+      await settle(150);
+      expect(pool.made).toHaveLength(2);
+      expect(reader.states).toContainEqual({ status: "error", error: { message: "Query read timeout" }, value: 1 });
+      expect(reader.last()).toMatchObject({ status: "ready" });
+      await reader.stop();
+      await listener.close();
+    });
+
+    it("a LISTEN still pending on the lost connection does not fail its reader again", async () => {
+      const pool = clients();
+      const listener = createPgListener({
+        client: pool.make,
+        batch: 0,
+        reconnect: fast,
+        heartbeat: { interval: 60, timeout: 150 },
+      });
+      const a = observeChannel(listener.channel("a"));
+      await settle();
+      mute(pool.last());
+      await tick(130); // the check is waiting
+      const b = observeChannel(listener.channel("b")); // and so is this LISTEN, for longer
+      await settle(500);
+      expect(pool.made).toHaveLength(2);
+      const statuses = b.states.map((s) => s.status);
+      expect(statuses.filter((s) => s === "error")).toHaveLength(1);
+      expect(statuses.at(-1)).toBe("ready");
+      await a.stop();
+      await b.stop();
+      await listener.close();
+    });
+
+    it("destroys the socket of a lost pg.Client, which end() may wait for", async () => {
+      const pool = clients();
+      let destroyed = 0;
+      const listener = createPgListener({
+        client: () => Object.assign(pool.make(), { connection: { stream: { destroy: () => destroyed++ } } }),
+        batch: 0,
+        reconnect: fast,
+        heartbeat: { interval: 20, timeout: 40 },
+      });
+      const reader = observeChannel(listener.channel("a"));
+      await settle();
+      mute(pool.last());
+      await settle(200);
+      expect(pool.made).toHaveLength(2);
+      expect(destroyed).toBe(1);
       await reader.stop();
       await listener.close();
     });

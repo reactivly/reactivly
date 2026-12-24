@@ -428,8 +428,23 @@ is reopened while something is read (`reconnect`, as for `createPgListener`), th
 
 A connection that died without a word is noticed too (`heartbeat`, as for `createPgListener`). In `"binlog"` mode, the
 server sends a sign of life every 30 s when it has nothing else to send, and a stream silent for about 40 s is replaced.
-In `"triggers"` mode, a `query` without an answer in 10 s is an error, and the next ones go on. It cannot be cancelled
-from here: a timeout in your `query` frees its connection.
+In `"triggers"` mode, a `query` without an answer in 10 s is an error, and the next ones go on, spaced out: it cannot be
+cancelled from here, and may still hold a connection of your pool. To free it, give up in your `query` and destroy the
+connection (the `timeout` of mysql2 alone does not give it back to the pool):
+
+```ts
+query: async (sql) => {
+  const conn = await pool.getConnection();
+  try {
+    const [rows] = await conn.query({ sql, timeout: 5_000 });
+    conn.release();
+    return rows as unknown[];
+  } catch (err) {
+    conn.destroy();
+    throw err;
+  }
+},
+```
 
 ## Patterns
 

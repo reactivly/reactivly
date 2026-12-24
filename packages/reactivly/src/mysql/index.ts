@@ -1,6 +1,6 @@
 import type { Accessor } from "@solidjs/signals";
 import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
-import { heartbeatDelays, inTime, type HeartbeatOptions } from "../shared/heartbeat.js";
+import { heartbeatDelays, inTime, NoAnswer, type HeartbeatOptions } from "../shared/heartbeat.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
 export type { HeartbeatOptions, ReconnectOptions, TableRef };
@@ -362,6 +362,9 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   let generation = 0;
   /** A check failed: the readers have the error, the next successful check re-runs them. */
   let failed = false;
+  /** Reads given up on, whose `query` still holds a connection: they space out the next checks. */
+  let abandoned = 0;
+  let pausedUntil = 0;
 
   const readCounters = async (tables: string[]) => {
     const answer = query(
@@ -369,7 +372,16 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
         `WHERE tbl IN (${tables.map(quoteLiteral).join(", ")}) GROUP BY tbl`
     );
     // One read without an answer would stop the polling: the next one waits for it.
-    const rows = (await inTime(answer, timeout, "The MySQL server does not answer")) as { tbl: string; version: unknown }[];
+    const rows = (await inTime(answer, timeout, "The MySQL server does not answer").catch((err: unknown) => {
+      if (err instanceof NoAnswer) {
+        abandoned++;
+        const settled = () => void abandoned--;
+        answer.then(settled, settled);
+        // One more timeout, then twice longer each time, up to 6: 10 s to 1 minute by default.
+        pausedUntil = Date.now() + timeout! * Math.min(6, 2 ** (abandoned - 1));
+      }
+      throw err;
+    })) as { tbl: string; version: unknown }[];
     const versions = new Map(rows.map((row) => [row.tbl, String(row.version)]));
     for (const table of tables)
       if (!versions.has(table))
@@ -380,6 +392,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   const check = async () => {
     const tables = channels.active();
     if (checking || tables.length === 0) return;
+    if (abandoned > 0 && Date.now() < pausedUntil) return;
     checking = true;
     const run = generation;
     try {

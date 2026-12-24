@@ -133,11 +133,18 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     if (!heartbeat || client !== c) return;
     clearTimeout(beat);
     beat = setTimeout(async () => {
-      // Any answer will do, even an error. Without readers, a sleeping database is left alone:
-      // the LISTEN of the next reader checks the connection.
-      if (channels.active().length > 0) await ask(c, "SELECT 1").catch(() => {});
+      // Any failure counts: the driver may give up before us (`query_timeout` of pg). Without
+      // readers, a sleeping database is left alone: the LISTEN of the next reader checks it.
+      if (channels.active().length > 0) await answered(c.query("SELECT 1")).catch((err: unknown) => lost(c, err));
       scheduleBeat(c);
     }, heartbeat.interval);
+  };
+
+  /** Closes a connection that is of no use any more, without waiting for its pending queries. */
+  const drop = (c: ListenClient) => {
+    // pg.Client: `end` alone waits for them in pipeline mode, forever on a dead connection.
+    (c as { connection?: { stream?: { destroy?(): unknown } } }).connection?.stream?.destroy?.();
+    c.end().catch(() => {});
   };
 
   const lost = (c: ListenClient, err: unknown) => {
@@ -145,7 +152,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     clearTimeout(beat);
     client = undefined;
     connecting = undefined;
-    c.end().catch(() => {});
+    drop(c);
     channels.fail(err);
     if (canReconnect) {
       if (channels.active().length > 0) retry.schedule();
@@ -174,7 +181,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
         await answered(c.connect());
       } catch (err) {
         if (client === c) client = undefined; // a late rejection must not clear a newer client
-        c.end().catch(() => {});
+        drop(c);
         throw err;
       }
       scheduleBeat(c);
@@ -214,9 +221,14 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const channels = createChannels(
     {
       async start(name) {
+        let c: ListenClient | undefined;
         try {
-          await listen(await connect(), name);
+          c = await connect();
+          await listen(c, name);
         } catch (err) {
+          // Lost meanwhile: the readers were told then, and the reconnection LISTENs to this
+          // channel too. A late answer of the old connection must not fail them again.
+          if (c && client !== c && canReconnect && !closed) return;
           if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
           throw err;
         }
