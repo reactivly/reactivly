@@ -86,6 +86,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         let last: { current: T } | undefined;
         let running = false;
         let dirty = false;
+        /** A source went down during the run: readers have the error, the next run decides. */
+        let sourceDown = false;
         let arming = false;
         let disposed = false;
 
@@ -102,13 +104,25 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           runWithOwner(owner, () =>
             createRoot((dispose) => {
               release = dispose;
-              createReaction({ effect: () => run(), error: () => {} })(reads);
+              createReaction({
+                effect: () => run(),
+                // A read that now throws (its source is down) is a change too: the query runs, and
+                // its readers get the error with the last value.
+                error: (error) => {
+                  if (error === keepDependencies || disposed) return;
+                  if (!running) return run();
+                  // Not after the run, which may take long, or never end.
+                  dirty = sourceDown = true;
+                  publish({ status: "error", error, value: last });
+                },
+              })(reads);
             }),
           );
           previous?.();
         };
         function run() {
           running = true;
+          sourceDown = false;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
           arming = true;
@@ -140,10 +154,11 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             .then(
               (value) => {
                 last = { current: value };
-                publish({ status: "ready", value });
+                if (!sourceDown) publish({ status: "ready", value });
               },
-              (error: unknown) =>
-                publish({ status: "error", error, value: last }),
+              (error: unknown) => {
+                if (!sourceDown) publish({ status: "error", error, value: last });
+              },
             )
             .finally(() => {
               running = false;

@@ -351,6 +351,11 @@ notifications sent meanwhile are lost. Attempts wait 250 ms, then twice longer e
 `reconnect: { minDelay, maxDelay }` changes the delays, `reconnect: false` gives up at the first loss. A `client`
 given as an instance cannot reconnect (a `pg.Client` connects once): give a function that creates one.
 
+A connection can also die without a word (network cut, firewall dropping idle connections), which looks like a
+database without writes. While something is read, the listener sends a `SELECT 1` every 30 s: without an answer in
+10 s, the connection is lost and replaced as above, so a dead one is noticed within about 40 s.
+`heartbeat: { interval, timeout }` changes these, `heartbeat: false` turns the check off.
+
 ### `watchFile(path, options?)` — `@reactivly/core/fs`
 
 The content of a file, as a lazy accessor. The file is watched while something reads it; editors that save by
@@ -420,6 +425,27 @@ watched while no table is read. Tested against MySQL 8.4; zongji also supports 5
 Failures give readers the error with their last value, then recover by themselves. In `"binlog"` mode, a lost stream
 is reopened while something is read (`reconnect`, as for `createPgListener`), then every reader re-runs. In
 `"triggers"` mode the polling goes on, and the first read that succeeds re-runs every reader.
+
+A connection that died without a word is noticed too (`heartbeat`, as for `createPgListener`). In `"binlog"` mode, the
+server sends a sign of life every 30 s when it has nothing else to send, and a stream silent for about 40 s is replaced.
+In `"triggers"` mode, a `query` without an answer in 10 s is an error, and the next ones go on, spaced out: it cannot be
+cancelled from here, and may still hold a connection of your pool. To free it, give up in your `query` and destroy the
+connection (the `timeout` of mysql2 alone does not give it back to the pool). `getConnection()` also waits, without a
+limit, when every connection is taken: give the listener a small pool of its own, or set `queueLimit`.
+
+```ts
+query: async (sql) => {
+  const conn = await pool.getConnection();
+  try {
+    const [rows] = await conn.query({ sql, timeout: 5_000 });
+    conn.release();
+    return rows as unknown[];
+  } catch (err) {
+    conn.destroy();
+    throw err;
+  }
+},
+```
 
 ## Patterns
 
