@@ -14,3 +14,5 @@ export { createSessions } from "./core/sessions.js";
 export type { Disposable, Sessions, SessionsOptions } from "./core/sessions.js";
 export { createLiveQuery } from "./core/query.js";
 export type { LiveQuery, LiveQueryKey } from "./core/query.js";
+export { dropSlowClients } from "./core/slow.js";
+export type { DropSlowClientsOptions, SlowSocket } from "./core/slow.js";

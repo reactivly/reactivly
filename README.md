@@ -278,8 +278,13 @@ Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
 - `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
 - `options.partial`: with `key`, sends only the properties that changed in a row (`changed`, below). Off by default. Clients need `@reactivly/core` 0.5 or later.
 
-A slow consumer only receives the latest state: intermediate states are dropped, never queued. Identical consecutive
-states are not sent twice. An error keeps the stream open: it recovers on the next change of a dependency.
+A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
+transport waits for its client: tRPC over SSE does. **Over WebSocket, neither tRPC nor oRPC waits**: every state is
+sent, and what a stuck client does not read piles up in the server's memory. Cut it with
+[`dropSlowClients`](#dropslowclientsclients-options--reactivlycore).
+
+Identical consecutive states are not sent twice. An error keeps the stream open: it recovers on the next change of a
+dependency.
 
 #### Patches (`key`)
 
@@ -366,6 +371,20 @@ The ESLint plugin catches it when you write it:
 import reactivly from "@reactivly/core/eslint";
 export default [reactivly.configs.recommended]; // reactivly/live-query-at-module-level
 ```
+
+### `dropSlowClients(clients, options?)` — `@reactivly/core`
+
+Closes the WebSocket connections whose client does not read what it is sent. The client reconnects, and starts from a
+fresh whole state. Returns a function that stops the checks.
+
+```ts
+const wss = new WebSocketServer({ server });
+dropSlowClients(wss.clients); // any iterable of { bufferedAmount, terminate() }, read at each check
+```
+
+- `max`: bytes a client may leave waiting (default 512 KB).
+- `grace`: how long it may stay above `max` without its queue going down, in ms (default 5000). On a slow network a first list larger than `max` takes time: raise `grace` if yours are several MB.
+- `interval`: time between two checks, in ms (default 1000).
 
 ### `createSessions(create, options?)` — `@reactivly/core`
 
@@ -481,6 +500,7 @@ Everything else is plain Solid:
 | Need | Pattern |
 |---|---|
 | Global state | `createSignal` / `createStore` at module level |
+| Clients that stop reading, over WebSocket | `dropSlowClients(wss.clients)` |
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |

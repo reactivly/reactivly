@@ -26,13 +26,13 @@
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `live(fn, { signal })`                                                | Solid n'a pas de pont signal → `AsyncGenerator`. Gère la racine, la file « dernière valeur seulement », les frontières de chargement et d'erreur, le nettoyage sur `.return()` et sur `abort`                                              |
 | `LiveState<T>` (type)                                                 | Format partagé entre le serveur et les hooks client                                                                                                                                                                                        |
+| `dropSlowClients(clients, { max, grace })`                            | Couper un client WebSocket qui ne lit plus : ni tRPC ni oRPC ne regardent `bufferedAmount`. Ne dépend pas de `ws` (tout objet avec `bufferedAmount` et `terminate`)                                                                        |
 | `createSessions(create, { ttl })`                                     | Registre de sessions par identifiant (cookie, jeton) : nécessaire en SSE (une requête par appel) et pour retrouver la session après une reconnexion WebSocket. `hold(id, signal)` garde la session tant que la requête dure, puis `ttl` ms |
 | `createPgListener(config)` (`@reactivly/core/pg`)                     | Une connexion LISTEN dédiée et partagée. `.table(t)` renvoie un accessor qui renvoie la table et change à chaque NOTIFY ; `.channel(name)` pour un canal brut. LISTEN seulement tant qu'un lecteur existe                                  |
 | `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, à lancer dans une migration                                                                                                                                                                       |
 | `watchFile(path)` (`@reactivly/core/fs`)                              | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques                                                                                                                         |
 | `applyLiveUpdate`, `liveStates` (`@reactivly/core/client`)            | Appliquer les patches de `live(fn, { key })` côté client : aucun transport ne sait le faire. Sans dépendance, pour tout runtime                                                                                                           |
 | `useLiveState()` (`@reactivly/core/react`) ; Vue plus tard            | `[state, onData]` : applique chaque mise à jour dans l'ordre (`useReducer`), même quand React en regroupe plusieurs dans un rendu                                                                                                           |
-
 | `createLiveClient({ connect, close })` (`@reactivly/core/client`)     | Suivre des flux live sur une seule connexion et reprendre ceux que le serveur a refusés ou terminés : tRPC ne reprend que les coupures. Transport fourni par l'application (`connect`), aucun importé                                      |
 
 Un ajout doit être ce que ni Solid ni le transport ne font, et que chaque application devrait sinon réécrire (`docs/proposition-client-et-robustesse.md`). Pas de helper de session, de debounce ni d'annulation : ce sont des motifs de deux lignes avec Solid et Node, documentés ci-dessous.
@@ -130,7 +130,7 @@ interface LiveError {
 } // par défaut ; option formatError pour changer
 ```
 
-Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés.
+Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés, à condition que le transport attende son client. Vérifié (`test/slow.test.ts`) : tRPC attend en SSE ; en WebSocket, ni tRPC ni oRPC n'attendent (`ws.send` sans contrôle), et tout s'accumule en mémoire. D'où `dropSlowClients`, qui coupe une connexion dont la file dépasse un seuil sans se vider.
 
 ### Patches (`live(fn, { key })`, jalon 6)
 
