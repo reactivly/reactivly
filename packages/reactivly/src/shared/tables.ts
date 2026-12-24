@@ -118,6 +118,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             const sink = {
               bump: () => next((state = { version: state.version + 1 })),
               fail: (err: unknown) => {
+                if (sinks.get(name) !== sink) return; // its readers left: it says nothing of the source now
                 down = true;
                 next((state = { version: state.version, error: { value: err } }));
               },
