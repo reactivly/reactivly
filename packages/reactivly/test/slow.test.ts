@@ -103,8 +103,8 @@ describe("a client that stops reading", () => {
     const res = await new Promise<http.IncomingMessage>((r) => req.once("response", r));
     res.pause();
     await until(() => s.state.sent > 0);
-    await s.write(400);
-    expect(s.state.sent).toBeLessThan(200);
+    await s.write(100);
+    expect(s.state.sent).toBeLessThan(50);
   });
 });
 
