@@ -94,7 +94,7 @@ const ACCESSORS = new Set(["createMemo", "createLiveQuery", "watchFile"]);
 /** `listener.table(…)`, `listener.channel(…)`. */
 const SOURCES = new Set(["table", "channel"]);
 /** Array methods that call their function at once: it is part of the function around it. */
-const SYNC = /^(map|flatMap|filter|forEach|find|findIndex|findLast|some|every|reduce|sort|toSorted)$/;
+const SYNC = /^(map|flatMap|filter|forEach|find|findIndex|findLast|findLastIndex|some|every|reduce|reduceRight|sort|toSorted)$/;
 
 /** Name called: `f(…)` or `x.f(…)`. */
 function calleeName(node: Node): string | undefined {
@@ -136,16 +136,27 @@ function suspended(node: Node): Node | undefined {
 const within = (node: Node, outer: Node) => outer.range![0] <= node.range![0] && node.range![1] <= outer.range![1];
 
 type Branch = Node & { consequent?: Node; alternate?: Node | null; body?: Node[] };
+type Switch = Node & { cases: (Node & { consequent: Node[] })[] };
+type Try = Node & { block: Node; finalizer?: Node | null; handler?: (Node & { body: Node }) | null };
+type Loop = Node & { body: Node; init?: Node | null; left?: Node; right?: Node };
 
-/** Whether the code after `node`, inside `block`, never goes on: it ends with a return or a throw. */
-function leaves(block: Node | null | undefined): boolean {
+const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement", "WhileStatement", "DoWhileStatement"]);
+
+/** Whether the code after `block` is never reached from it: it ends with a return or a throw. */
+function leaves(block: Node | null | undefined, breaks = false): boolean {
   const last = block?.type === "BlockStatement" ? (block as Branch).body?.at(-1) : block;
+  if (breaks && last?.type === "BreakStatement") return true;
+  if (last?.type === "TryStatement") {
+    const { block, handler, finalizer } = last as Try;
+    return leaves(finalizer, breaks) || (leaves(block, breaks) && (!handler || leaves(handler.body, breaks)));
+  }
   return last?.type === "ReturnStatement" || last?.type === "ThrowStatement";
 }
 
-type Try = Node & { block: Node; finalizer?: Node | null; handler?: Node | null };
-
-/** Whether `read` can run after `pause`, which is before it in the text, in the same function. */
+/**
+ * Whether `read` can run after `pause`, which is before it in the text, in the same function.
+ * `read` can be a loop around `pause`: whether it goes on to its next turn.
+ */
 function follows(pause: Node, read: Node): boolean {
   const above = new Set<Node>();
   for (let p: Node | undefined = read; p; p = p.parent) above.add(p);
@@ -157,14 +168,46 @@ function follows(pause: Node, read: Node): boolean {
     if (handler && inner === block && above.has(handler)) return true;
   }
   let child = pause;
+  /** Whether the code goes on after `child`: not after `if (…) { await …; return }`. */
+  let goesOn = true;
+  let nested = false; // in a loop or a switch, which a `break` leaves
   for (let p = pause.parent; p; child = p, p = p.parent) {
     const branch = p as Branch;
     const isBranch = (p.type === "IfStatement" || p.type === "ConditionalExpression") && child !== (p as { test?: Node }).test;
-    if (above.has(p)) return !isBranch || above.has(child); // the read is in the other branch
-    if (isBranch && p.type === "IfStatement" && leaves(child === branch.consequent ? branch.consequent : branch.alternate))
-      return false; // `if (…) { await …; return }`
+    if (above.has(p) && p.type === "SwitchStatement" && child.type === "SwitchCase" && !above.has(child)) {
+      const { cases } = p as Switch;
+      const from = cases.indexOf(child as Switch["cases"][number]);
+      const to = cases.findIndex((c) => above.has(c));
+      // From a case to a later one, unless one between them ends with a break.
+      return goesOn && !cases.slice(from, to).some((c) => leaves(c.consequent.at(-1), true) || c.consequent.at(-1)?.type === "ContinueStatement");
+    }
+    if (above.has(p)) return goesOn && (!isBranch || above.has(child)); // the read is in the other branch
+    if (isBranch && p.type === "IfStatement" && leaves(child === branch.consequent ? branch.consequent : branch.alternate, LOOPS.has(read.type) && !nested))
+      goesOn = false;
+    if (p.type === "TryStatement") {
+      const { block, handler, finalizer } = p as Try;
+      // The await may fail: the code goes on after the `catch`.
+      if (handler && child === block && !leaves(handler.body)) goesOn = true;
+      if (finalizer && leaves(finalizer)) goesOn = false;
+    }
+    if (LOOPS.has(p.type) || p.type === "SwitchStatement") nested = true;
   }
   return true;
+}
+
+/**
+ * The loops whose next turn runs `read` after `pause`, which is after it in the text. The first
+ * turn tracks `read`: this matters only when it does not read the same thing at each turn.
+ */
+function loopsBack(pause: Node, read: Node): Node[] {
+  const loops: Node[] = [];
+  for (let p = pause.parent; p && !FUNCTIONS.has(p.type); p = p.parent) {
+    if (!LOOPS.has(p.type) || !within(read, p)) continue;
+    const { body, init, right } = p as Loop;
+    const once = (node: Node) => [init, right].some((part) => part && within(node, part));
+    if (!once(pause) && !once(read) && !leaves(body, true) && follows(pause, p)) loops.push(p);
+  }
+  return loops;
 }
 
 /** In an async query or memo, a signal read after an `await` is not tracked: nothing re-runs it. */
@@ -202,7 +245,12 @@ const noReadAfterAwait = {
       return [];
     };
     const calls: { node: Node; name: string; direct: boolean }[] = [];
-    const pauses: { node: Node; end: number; loop?: boolean }[] = [];
+    /** `loop`: of a `for await`, whose `node` is what it goes through. */
+    const pauses: { node: Node; end: number; loop?: Loop }[] = [];
+    const identifiers: Node[] = [];
+    /** Whether `node` uses a variable declared in `loop`: it may be another one at each turn. */
+    const varies = (node: Node, loop: Node) =>
+      identifiers.some((id) => within(id, node) && declarations(id).some((d) => within(d, loop) && !within(d, node)));
     const starts = (node: Node) => node.range![0];
 
     return {
@@ -233,8 +281,11 @@ const noReadAfterAwait = {
       AwaitExpression(node: Node) {
         pauses.push({ node, end: node.range![1] }); // what it awaits is read before the pause
       },
-      ForOfStatement(node: Node & { await?: boolean; right: Node }) {
-        if (node.await) pauses.push({ node: node.right, end: node.right.range![1], loop: true });
+      Identifier(node: Node) {
+        identifiers.push(node);
+      },
+      ForOfStatement(node: Loop & { await?: boolean; right: Node }) {
+        if (node.await) pauses.push({ node: node.right, end: node.right.range![1], loop: node });
       },
       CallExpression(node: CallExpression) {
         const { callee } = node;
@@ -258,8 +309,12 @@ const noReadAfterAwait = {
           if (call.callee.type !== "Identifier" || !declarations(call.callee).some((d) => tracked.has(d))) continue;
           const late = pauses.some(
             // Before the call, or in its arguments: they are waited for, then it is called. What a
-            // `for await` goes through is read before its first pause.
-            (p) => (p.end <= starts(node) || (!p.loop && within(p.node, node))) && fns.includes(suspended(p.node)!) && follows(p.node, node),
+            // `for await` goes through is read before its first pause; its variables are set after.
+            (p) => {
+              if (!fns.includes(suspended(p.node)!)) return false;
+              const after = p.end <= starts(node) || (p.loop ? within(node, p.loop.left!) : within(p.node, node));
+              return (after && follows(p.node, node)) || loopsBack(p.node, node).some((loop) => varies(node, loop));
+            },
           );
           if (late) context.report({ node, messageId: "late", data: { name } });
         }

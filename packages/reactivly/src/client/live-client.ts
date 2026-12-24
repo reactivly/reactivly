@@ -200,10 +200,11 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
 
       const ended = (error: unknown, failed: boolean, how: End = "over") => {
         const worked = valueOf(received) !== undefined;
+        const mine = turn + 1;
         halt(how);
-        const mine = turn;
+        if (mine !== turn) return; // stopped or restarted by what `halt` called
         if (failed || !worked) show({ status: "error", error: { message: messageOf(error) }, ...valueOf(shown) });
-        if (mine !== turn) return; // stopped or restarted by `onState`
+        if (mine !== turn) return; // or by `onState`
         if (failed && retry.when && !retry.when(error)) return;
         if (mine !== turn) return; // or by `when`
         // Not after a first value alone: a server failing right after it would be called in a loop.

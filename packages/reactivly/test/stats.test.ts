@@ -56,6 +56,7 @@ describe("stats() of a listener", () => {
     await settle();
     channels.fail(new Error("down"));
     channels.recover();
+    channels.recover(); // already back
     await settle();
     expect(channels.stats()).toEqual({ channels: 1, reconnects: 1 });
     ctrl.abort();
