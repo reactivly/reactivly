@@ -9,6 +9,7 @@ import {
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
+import { sameResult } from "./patch.js";
 import { counters } from "./stats.js";
 import { insideLive, markLiveQuery, reportWaiting, withWaiting } from "./waiting.js";
 
@@ -225,6 +226,9 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             .then(
               (value) => {
                 failures = 0;
+                // Same content (a write that changes nothing here): the previous value keeps its
+                // reference, so no reader sees a change. Compared once, for all of them.
+                if (last && sameResult(last.current, value)) value = last.current as Awaited<T>;
                 last = { current: value };
                 if (!sourceDown) publish({ status: "ready", value });
               },

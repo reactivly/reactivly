@@ -48,6 +48,30 @@ export function equal(a: unknown, b: unknown, compared?: Map<object, Set<object>
   return true;
 }
 
+/** Calls `visit` with each object of `value` once, until it returns true; whether it did. */
+function someObject(value: unknown, visit: (object: object) => boolean): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const seen = new Set<object>([value]);
+  for (const object of seen) {
+    if (visit(object)) return true;
+    if (!Array.isArray(object) && !isPlain(object)) continue;
+    for (const item of Object.values(object) as unknown[])
+      if (typeof item === "object" && item !== null) seen.add(item);
+  }
+  return false;
+}
+
+/**
+ * Whether a new result of a query can be dropped for the previous one: same content, and no object
+ * in common. A common object may have been changed in place since, which cannot be seen here.
+ */
+export function sameResult(previous: unknown, next: unknown): boolean {
+  if (!equal(previous, next)) return false;
+  const objects = new Set<object>();
+  someObject(previous, (object) => (objects.add(object), false));
+  return !someObject(next, (object) => objects.has(object));
+}
+
 /**
  * A deep copy of plain data, about twice as fast as `structuredClone`, which copies the
  * rest (class instances, maps...) and throws on what has no copy (functions, symbols). An object

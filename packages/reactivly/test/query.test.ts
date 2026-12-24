@@ -423,6 +423,55 @@ describe("createLiveQuery", () => {
     }
   });
 
+  it("a run with the same content changes nothing for its readers, nor for a query reading it", async () => {
+    const [version, setVersion] = createSignal(0);
+    const [names, setNames] = createSignal(["a", "b"]);
+    const rows = createLiveQuery(async () => {
+      version();
+      return names().map((name) => ({ name, at: new Date(0) })); // new objects, as from a database
+    });
+    let outer = 0;
+    const count = createLiveQuery(async () => {
+      outer++;
+      return rows()?.length;
+    });
+    const ctrl = new AbortController();
+    const a = collect(liveStream(() => rows(), { signal: ctrl.signal }));
+    const b = collect(liveStream(() => count(), { signal: ctrl.signal }));
+    await settle(5);
+    const sent = a.states.length;
+    const runs = outer;
+    for (let v = 1; v <= 3; v++) {
+      setVersion(v);
+      await settle();
+    }
+    expect(a.states).toHaveLength(sent);
+    expect(outer).toBe(runs);
+    setNames(["a", "c"]);
+    await settle();
+    ctrl.abort();
+    await Promise.all([a.done, b.done]);
+    expect(a.states).toHaveLength(sent + 1);
+    expect(a.states.at(-1)).toEqual(ready(["a", "c"].map((name) => ({ name, at: new Date(0) }))));
+    expect(outer).toBe(runs + 1);
+  });
+
+  it("an object changed in place is still sent, even though it equals itself", async () => {
+    const player = { x: 0 };
+    const [version, setVersion] = createSignal(0);
+    const players = createLiveQuery(() => (version(), [player]));
+    const ctrl = new AbortController();
+    const { states, done } = collect(liveStream(() => players(), { signal: ctrl.signal }));
+    await settle();
+    const sent = states.length;
+    player.x = 1;
+    setVersion(1);
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states).toHaveLength(sent + 1);
+  });
+
   it("must be declared outside any root", () => {
     expect(() => createRoot(() => createLiveQuery(async () => 1))).toThrow(
       /module level/,
