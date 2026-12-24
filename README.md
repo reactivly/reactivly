@@ -397,6 +397,19 @@ export default [reactivly.configs.recommended];
 another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
 `eslint-plugin-solid` makes the same check; it does not know live queries.
 
+### `liveStats()` — `@reactivly/core`
+
+What the process is doing, for a health route or a metrics timer. Reading it costs nothing.
+
+```ts
+liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3 }
+listener.stats();  // { channels: 12, reconnects: 1 }
+```
+
+- `subscriptions`: `live()` streams open now. `queries`: live queries read now, one per value of the arguments.
+- `runs`, `errors`, `retries`: runs of live queries since the start, those that failed, and those made by `retry`.
+- `listener.stats()` (Postgres, MySQL, SQLite): tables and channels observed now, and how many times the source came back after a failure.
+
 ### `dropSlowClients(clients, options?)` — `@reactivly/core`
 
 Closes the WebSocket connections whose client does not read what it is sent. The client reconnects, and starts from a

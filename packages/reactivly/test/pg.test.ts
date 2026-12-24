@@ -210,6 +210,7 @@ describe("createPgListener", () => {
     await settle(60);
     expect(pool.made).toHaveLength(3);
     expect(a.last()).toEqual({ status: "ready", value: 3, refreshing: false });
+    expect(listener.stats()).toEqual({ channels: 2, reconnects: 2 });
 
     await a.stop();
     await b.stop();

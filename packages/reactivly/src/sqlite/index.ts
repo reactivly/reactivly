@@ -55,6 +55,8 @@ export interface SqliteListener {
    * Reading it inside a memo re-runs the memo after each commit that changed the table.
    */
   table<T extends TableRef>(table: T): Accessor<T>;
+  /** The tables observed now, and how many times the source came back after a failure. */
+  stats(): { channels: number; reconnects: number };
   /** Stops watching. The `query` connection stays yours to close. */
   close(): void;
 }
@@ -231,6 +233,7 @@ export function createSqliteListener(config: SqliteListenerConfig): SqliteListen
 
   return {
     table: (table) => tableAccessor(table, channels.channel(tableName(table))),
+    stats: channels.stats,
     close() {
       channels.clear();
       stopWatching();

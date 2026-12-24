@@ -7,6 +7,7 @@ import {
 } from "@solidjs/signals";
 import { copy, diffList, equal } from "./patch.js";
 import type { LiveError, LiveKeyOf, LivePatch, LiveState, LiveUpdate } from "./protocol.js";
+import { counters } from "./stats.js";
 import { read, track } from "./stores.js";
 import { withWaiting } from "./waiting.js";
 
@@ -186,6 +187,7 @@ export async function* live<T>(
     return patch ? { status: "patch", patch, refreshing: state.refreshing } : state;
   };
 
+  counters.subscriptions++;
   try {
     while (!done) {
       if (!next) await new Promise<void>((resolve) => (wake = resolve));
@@ -202,6 +204,7 @@ export async function* live<T>(
       if (update) yield update;
     }
   } finally {
+    counters.subscriptions--;
     signal?.removeEventListener("abort", stop);
     dispose();
   }

@@ -8,6 +8,7 @@ import {
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
+import { counters } from "./stats.js";
 import { insideLive, reportWaiting } from "./waiting.js";
 
 /** What a live query can take as arguments: values compared by content. */
@@ -152,6 +153,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         };
         function run() {
           clearTimeout(timer);
+          counters.runs++;
           running = true;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
@@ -188,6 +190,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 publish({ status: "ready", value });
               },
               (error: unknown) => {
+                counters.errors++;
                 failures = retries(error) ? failures + 1 : 0;
                 if (failures === 0 || failures > attempts)
                   publish({ status: "error", error, value: last });
@@ -202,11 +205,16 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
               } else if (failures > 0) {
                 // ±25%: the queries that failed together do not all run at the same instant.
                 const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
-                timer = setTimeout(run, delay * (0.75 + Math.random() * 0.5));
+                timer = setTimeout(() => {
+                  counters.retries++;
+                  run();
+                }, delay * (0.75 + Math.random() * 0.5));
               } else if (every) timer = setTimeout(run, every);
             });
         }
+        counters.queries++;
         onCleanup(() => {
+          counters.queries--;
           disposed = true;
           clearTimeout(timer);
           members.delete(key);

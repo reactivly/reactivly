@@ -1,18 +1,18 @@
 import pg from "pg";
 import type { Accessor } from "@solidjs/signals";
+import { anyChannel, byTriggerSql, valueChannel, type ColumnRef, type ColumnValue } from "./by.js";
 import {
   createChannels,
   quoteIdent,
   quoteLiteral,
   tableAccessor,
   tableName,
+  type ListenerStats,
   type TableRef,
 } from "../shared/tables.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
-import { anyChannel, byTriggerSql, valueChannel, type ColumnRef, type ColumnValue } from "./by.js";
 
 export type { ReconnectOptions, TableRef };
-export type { ColumnRef, ColumnValue };
 
 /** The subset of `pg.Client` the listener needs. */
 export interface ListenClient {
@@ -47,6 +47,8 @@ export type PgListenerConfig = (
    */
   reconnect?: ReconnectOptions | false;
 };
+
+export type { ColumnRef, ColumnValue, ListenerStats };
 
 /** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
 export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
@@ -102,6 +104,8 @@ export interface PgListener {
   table<T extends TableRef>(table: T, options: { by: ColumnRef; value: ColumnValue }): Accessor<T>;
   /** A raw channel, as a lazy accessor counting notifications. */
   channel(name: string): Accessor<number>;
+  /** The channels observed now, and the reconnections so far. */
+  stats(): ListenerStats;
   /** Closes the connection. */
   close(): Promise<void>;
 }
@@ -219,6 +223,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       return tableAccessor(table, () => one() + any());
     },
     channel: channels.channel,
+    stats: channels.stats,
     async close() {
       closed = true;
       retry.cancel();

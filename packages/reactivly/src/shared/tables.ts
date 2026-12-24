@@ -29,6 +29,14 @@ export interface ChannelHooks {
   stop(name: string): void | Promise<unknown>;
 }
 
+/** What a database listener is doing. */
+export interface ListenerStats {
+  /** Tables and channels observed now. */
+  channels: number;
+  /** Times the source came back after a failure, since the listener was created. */
+  reconnects: number;
+}
+
 export interface ChannelsOptions {
   /**
    * Groups notifications: the first one opens a window of this many ms, and each channel
@@ -55,6 +63,7 @@ export interface Channels {
   recover(): void;
   /** The channels read right now. */
   active(): string[];
+  stats(): ListenerStats;
   /** Channels kept in memory: those of `active()`. */
   readonly size: number;
   /** Forgets every reader (the source is closing). */
@@ -73,6 +82,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   const accessors = new Map<string, Accessor<number>>();
   const pending = new Set<string>();
   let window: ReturnType<typeof setTimeout> | undefined;
+  let reconnects = 0;
 
   const flushPending = () => {
     window = undefined;
@@ -153,6 +163,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.fail(err));
     },
     recover: () => {
+      reconnects++;
       // Pending batched notifications are covered by this re-run.
       clearTimeout(window);
       window = undefined;
@@ -160,6 +171,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
       sinks.forEach((sink) => sink.bump());
     },
     active: () => [...sinks.keys()],
+    stats: () => ({ channels: sinks.size, reconnects }),
     get size() {
       return accessors.size;
     },

@@ -89,6 +89,8 @@ export interface MysqlListener {
    * Reading it inside a memo re-runs the memo after each commit that changed the table.
    */
   table<T extends TableRef>(table: T): Accessor<T>;
+  /** The tables observed now, and how many times the source came back after a failure. */
+  stats(): { channels: number; reconnects: number };
   /** Stops listening and closes the binlog connection. A `query` function stays yours. */
   close(): Promise<void>;
 }
@@ -286,6 +288,7 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
 
   return {
     table: (table) => tableAccessor(table, channels.channel(tableName(table))),
+    stats: channels.stats,
     async close() {
       closed = true;
       retry.cancel();
@@ -392,6 +395,7 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
 
   return {
     table: (table) => tableAccessor(table, channels.channel(tableName(table))),
+    stats: channels.stats,
     async close() {
       channels.clear();
       stopPolling();
