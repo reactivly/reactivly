@@ -397,60 +397,29 @@ describe("createLiveQuery", () => {
     });
   });
 
-  describe("every", () => {
-    it("runs again while someone reads it, once for all its readers", async () => {
-      let runs = 0;
-      const query = createLiveQuery(async () => (await tick(1), ++runs), { every: 40 });
-      const ctrl = new AbortController();
-      const a = collect(live(() => query(), { signal: ctrl.signal }));
-      const b = collect(live(() => query(), { signal: ctrl.signal }));
-      await until(() => Math.min(a.states.length, b.states.length) >= 5);
+  // The pattern of the README for a result that changes without a notification.
+  it("runs again at each tick of a signal, once for all its readers, while there are some", async () => {
+    const [clock, setClock] = createSignal(0);
+    const timer = setInterval(() => setClock((n) => n + 1), 30);
+    let runs = 0;
+    const query = createLiveQuery(async () => (clock(), await tick(1), ++runs));
+    const ctrl = new AbortController();
+    const a = collect(live(() => query(), { signal: ctrl.signal }));
+    const b = collect(live(() => query(), { signal: ctrl.signal }));
+    try {
+      await until(() => Math.min(a.states.length, b.states.length) >= 4);
       ctrl.abort();
       await Promise.all([a.done, b.done]);
-      const first = [{ status: "loading" }, ready(1), ready(2), ready(3), ready(4)];
-      expect(a.states.slice(0, 5)).toEqual(first);
-      expect(b.states.slice(0, 5)).toEqual(first);
+      const first = [{ status: "loading" }, ready(1), ready(2), ready(3)];
+      expect(a.states.slice(0, 4)).toEqual(first);
+      expect(b.states.slice(0, 4)).toEqual(first);
       await settle();
-      const before = runs;
-      await settle(150);
+      const [before, ticks] = [runs, clock()];
+      await until(() => clock() >= ticks + 3);
       expect(runs).toBe(before); // no reader: no run
-    });
-
-    it("counts from the last run: a change postpones the next one", async () => {
-      const [n, setN] = createSignal(0);
-      let runs = 0;
-      const query = createLiveQuery(async () => (n(), ++runs), { every: 200 });
-      const ctrl = new AbortController();
-      const { done } = collect(live(() => query(), { signal: ctrl.signal }));
-      for (let i = 1; i <= 6; i++) {
-        await settle(50);
-        setN(i);
-      }
-      await settle();
-      expect(runs).toBe(7); // the changes only
-      await until(() => runs === 8);
-      ctrl.abort();
-      await done;
-    });
-
-    it("goes on after an error, with or without retry", async () => {
-      for (const retry of [false, { minDelay: 5 }]) {
-        let runs = 0;
-        const query = createLiveQuery(
-          async () => {
-            if (++runs === 2) throw new Error("down");
-            return runs;
-          },
-          { every: 20, retry },
-        );
-        const ctrl = new AbortController();
-        const { states, done } = collect(live(() => query(), { signal: ctrl.signal }));
-        await until(() => runs >= 4);
-        ctrl.abort();
-        await done;
-        expect(states.some((s) => s.status === "error")).toBe(!retry);
-      }
-    });
+    } finally {
+      clearInterval(timer);
+    }
   });
 
   it("must be declared outside any root", () => {

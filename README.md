@@ -363,12 +363,10 @@ A query shared by every reader, declared **at module level** and read like a sig
 - A query runs while someone reads it, and is released after its last reader leaves.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
-- `options.every`: runs the query again this many ms after its last run, for a result that changes without a notification (time passing, another service). Shared by its readers, and only while there are some.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts
 const ranking = createLiveQuery(readRanking, {
-  every: 30_000,
   retry: { when: (error) => !(error instanceof Refused) }, // or `true`
 });
 ```
@@ -378,6 +376,18 @@ then twice longer each time up to `maxDelay` (10 s), with jitter. A change of wh
 `when(error)` tells a passing failure from a final refusal: `false` gives the error to the readers, without retrying.
 It sees every error: log them there. `attempts: 5` also gives readers the error after 5 failures in a row, for an
 outage that lasts; the attempts go on.
+
+For a result that changes without a notification (time passing, another service), read a signal that a timer sets:
+
+```ts
+const [tick, setTick] = createSignal(0);
+setInterval(() => setTick((n) => n + 1), 30_000).unref();
+
+const online = createLiveQuery(async () => {
+  tick(); // before the first await: the query runs again every 30 s, while someone reads it
+  return readOnlineUsers();
+});
+```
 
 The ESLint plugin catches a query declared in a session when you write it:
 
@@ -564,7 +574,7 @@ Everything else is plain Solid:
 | Global state | `createSignal` / `createStore` at module level |
 | Clients that stop reading, over WebSocket | `dropSlowClients(wss.clients)` |
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
-| A result that changes with time | `createLiveQuery(fn, { every: 30_000 })` |
+| A result that changes with time | A signal set by a timer ([`createLiveQuery`](#createlivequeryfn-options--reactivlycore)) |
 | A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |

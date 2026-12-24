@@ -56,15 +56,14 @@ Coupe une connexion restée au-dessus de `max` pendant `grace` sans se vider. Sa
 première liste plus grosse que le seuil couperait un client en bonne santé, qui reviendrait la
 redemander, sans fin.
 
-## 3 et 6. `createLiveQuery(fn, { retry, every })`
+## 3. `createLiveQuery(fn, { retry })`
 
 ```ts
 retry?: boolean | { minDelay?, maxDelay?, attempts?, when?: (error: unknown) => boolean };
-every?: number;
 ```
 
 ```ts
-const ranking = createLiveQuery(readRanking, { every: 30_000, retry: { when: (e) => !(e instanceof Refused) } });
+const ranking = createLiveQuery(readRanking, { retry: { when: (e) => !(e instanceof Refused) } });
 ```
 
 `when` renvoie `false` pour un refus définitif, donné aussitôt aux lecteurs. `attempts` : après ce
@@ -88,6 +87,11 @@ listener.table(messages, { by: messages.ownerId, value: userId }); // Accessor<t
 La colonne est nommée des deux côtés : une table peut avoir plusieurs triggers ciblés (expéditeur,
 destinataire). Triggers par instruction avec tables de transition : une écriture en masse envoie
 une notification par valeur distincte. `TRUNCATE` relance tous les lecteurs ciblés.
+
+## 6. Relecture régulière : un motif
+
+Un signal changé par un minuteur (`setInterval`), lu avant le premier `await` de la requête. Partagé,
+et sans exécution quand personne ne lit. Aucune option ajoutée.
 
 ## 7. Valeur relisible après écriture : un motif
 
