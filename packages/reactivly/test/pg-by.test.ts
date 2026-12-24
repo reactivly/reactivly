@@ -154,6 +154,21 @@ describe("notifyTriggerSql(table, { by })", () => {
     await Promise.all(readers.map((r) => r.stop()));
   });
 
+  it("names holding the separators, or the quotes of the function", async () => {
+    const id = (name: string) => `"${name}"`;
+    const pairs = [["a", "b_changes:c"], ["a_changes:b", "c"], ["a", "owner$reactivly$id"], ["a", "x=1"], ["a", "x"]] as const;
+    await query(`CREATE TABLE "a" ("b_changes:c" text, "owner$reactivly$id" text, "x=1" text, "x" text); CREATE TABLE "a_changes:b" ("c" text)`);
+    for (const [table, by] of pairs) await query(notifyTriggerSql(table, { by }));
+    // `x=1` holding "v", and `x` holding "1=v", are two values.
+    const values = ["v", "v", "v", "v", "1=v"];
+    const readers = await Promise.all(pairs.map(([table, by], i) => reader(by, values[i]!, table)));
+    for (const [i, [table, by]] of pairs.entries()) {
+      await query(`INSERT INTO ${id(table)} (${id(by)}) VALUES ($1)`, [values[i]]);
+      expect(await counts(...readers)).toEqual(pairs.map((_, j) => (j === i ? 1 : 0)));
+    }
+    await Promise.all(readers.map((r) => r.stop()));
+  });
+
   it("refuses values and columns it cannot follow", () => {
     expect(() => listener.table(messages, { by: "owner_id", value: undefined as never })).toThrow(TypeError);
     expect(() => listener.table(messages, { by: "owner_id", value: "a\0b" })).toThrow(/null character/);

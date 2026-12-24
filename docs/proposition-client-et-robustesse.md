@@ -31,8 +31,8 @@ const feed = createLiveClient({
   close: ({ socket }) => socket.close(),
 });
 const stop = feed.follow(({ api }, on) => api.posts.subscribe(undefined, on), render); // tRPC
-// oRPC : start renvoie un itérateur
-feed.follow((client, on) => client.posts(undefined, { signal: on.signal }), render);
+// oRPC, avec un client dont `connect` renvoie `{ socket, api: createORPCClient(…) }` : start renvoie un itérateur
+orpcFeed.follow(({ api }, on) => api.posts(undefined, { signal: on.signal }), render);
 ```
 
 - L'application reçoit des `LiveState` entiers, le format déjà commun au serveur et aux hooks. Pas
@@ -96,7 +96,8 @@ et sans exécution quand personne ne lit. Aucune option ajoutée.
 ## 7. Valeur relisible après écriture : un motif
 
 Le setter renvoie la nouvelle valeur, `setN((n) => n + 1)` part toujours de la dernière, et
-`flush(() => setN(5))` (Solid) rend l'écriture lisible partout au retour. Aucune primitive ajoutée.
+`flush(() => setN(5))` (Solid) rend l'écriture lisible partout au retour, sauf dans un effet, où un flush est déjà en cours : y
+utiliser la valeur renvoyée par le setter. Aucune primitive ajoutée.
 
 ## 8. Mesures
 

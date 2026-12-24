@@ -152,4 +152,30 @@ describe("dropSlowClients", () => {
     expect(stuck.terminate).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  /** The number of checks each queue lasted; its length if it was not cut. */
+  const lasted = (amounts: number[]) => {
+    vi.useFakeTimers();
+    const client = fake(amounts[0]!);
+    let checks = 0;
+    const clients = { *[Symbol.iterator]() { if (!client.terminate.mock.calls.length) yield client; } };
+    const stop = dropSlowClients(clients, { max: 1000, grace: 3000, interval: 1000 });
+    for (const amount of amounts) {
+      client.bufferedAmount = amount;
+      vi.advanceTimersByTime(1000);
+      if (client.terminate.mock.calls.length) break;
+      checks++;
+    }
+    stop();
+    return checks;
+  };
+
+  it("leaves time to a queue that goes down after a burst, not to bursts that pile up", () => {
+    expect(lasted([2000, 5000, 4000, 3000, 2500, 2100, 1800])).toBe(7);
+    const steady = Array.from({ length: 40 }, (_, i) => 5000 - 1000 * (i % 4));
+    expect(lasted(steady)).toBe(40);
+    const piling = Array.from({ length: 40 }, (_, i) => 5000 - 1000 * (i % 4) + 500 * i);
+    expect(lasted(piling)).toBeLessThan(12);
+    expect(lasted([2000, 5000, 5000, 5000, 5000])).toBe(3);
+  });
 });

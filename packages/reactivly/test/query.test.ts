@@ -367,7 +367,7 @@ describe("createLiveQuery", () => {
       state.fail = "down";
       let runs = 0; // when the error came: the attempts go on
       await until(() => states.at(-1)?.status === "error" && (runs ||= state.runs.length) > 0);
-      expect(runs).toBe(3);
+      expect(runs).toBe(2);
       await until(() => state.runs.length > 4);
       state.fail = undefined;
       await until(() => states.at(-1)?.status === "ready");

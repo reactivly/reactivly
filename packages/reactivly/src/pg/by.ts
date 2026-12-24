@@ -21,7 +21,10 @@ const columnName = (column: ColumnRef): string => {
   return name;
 };
 
-const base = (table: TableRef, column: ColumnRef) => `${tableName(table)}_changes:${columnName(column)}`;
+/** The separators below, in a name: two different pairs must not give the same channel or trigger. */
+const escape = (name: string) => name.replace(/[%:=]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+
+const base = (table: TableRef, column: ColumnRef) => `${escape(tableName(table))}_changes:${escape(columnName(column))}`;
 
 /** Changes that concern every value: TRUNCATE. */
 export const anyChannel = (table: TableRef, column: ColumnRef) => fit(base(table, column));
@@ -41,7 +44,7 @@ export function valueChannel(table: TableRef, column: ColumnRef, value: ColumnVa
  */
 export function byTriggerSql(table: TableRef, column: ColumnRef): string {
   const on = quoteIdent(tableName(table));
-  const name = (suffix: string) => quoteIdent(fit(`${base(table, column)}_${suffix}`));
+  const name = (suffix: string) => quoteIdent(fit(`${base(table, column)}:${suffix}`));
   // Qualified: the column may have the name of the variable below.
   const values = (rows: string) => `SELECT r.${quoteIdent(columnName(column))}::text AS value FROM ${rows} AS r`;
   const notify = (from: string) => `PERFORM pg_catalog.pg_notify(
@@ -54,7 +57,7 @@ CREATE TRIGGER ${name(operation.toLowerCase())} AFTER ${operation} ON ${on}
 ${referencing}FOR EACH STATEMENT EXECUTE FUNCTION ${name("notify")}();`;
   const before = "OLD TABLE AS reactivly_old";
   const after = "NEW TABLE AS reactivly_new";
-  return `CREATE OR REPLACE FUNCTION ${name("notify")}() RETURNS trigger AS $reactivly$
+  const body = `
 DECLARE prefix text := ${quoteLiteral(`${base(table, column)}=`)};
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -68,6 +71,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$reactivly$ LANGUAGE plpgsql;
+`;
+  let quote = "$reactivly$";
+  while (body.includes(quote)) quote = quote.replace(/.$/, "_$$"); // in the name of a column
+  return `CREATE OR REPLACE FUNCTION ${name("notify")}() RETURNS trigger AS ${quote}${body}${quote} LANGUAGE plpgsql;
 ${trigger("INSERT", `REFERENCING ${after} `)}${trigger("UPDATE", `REFERENCING ${before} ${after} `)}${trigger("DELETE", `REFERENCING ${before} `)}${trigger("TRUNCATE")}`;
 }

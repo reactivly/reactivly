@@ -24,7 +24,16 @@ interface ImportDeclaration extends Node {
     local: Identifier;
   }[];
 }
+interface Variable {
+  /** `name`: the identifier that declares it. */
+  defs: { name: Node }[];
+}
+interface Scope {
+  set: Map<string, Variable>;
+  upper: Scope | null;
+}
 interface RuleContext {
+  sourceCode: { getScope(node: Node): Scope };
   options: unknown[];
   report(descriptor: { node: Node; messageId: string; data?: Record<string, string> }): void;
 }
@@ -97,20 +106,34 @@ function calleeName(node: Node): string | undefined {
       : undefined;
 }
 
-/** The function `node` runs in, through the callbacks of array methods. */
-function enclosingFunction(node: Node): Node | undefined {
+/**
+ * The function `node` runs in, through the callbacks of array methods: the last one, after these
+ * callbacks.
+ */
+function enclosingFunctions(node: Node): Node[] {
+  const found: Node[] = [];
   for (let p = node.parent; p; p = p.parent) {
     if (!FUNCTIONS.has(p.type)) continue;
+    found.push(p);
     const call = p.parent as (CallExpression & { arguments?: Node[] }) | undefined;
     const sync =
       call?.type === "CallExpression" &&
       call.callee.type === "MemberExpression" &&
       call.arguments?.includes(p) &&
       SYNC.test(calleeName(call) ?? "");
-    if (!sync) return p;
+    if (!sync) return found;
   }
-  return undefined;
+  return []; // module level
 }
+
+/** The function an `await` suspends: the nearest one, even the callback of an array method. */
+function suspended(node: Node): Node | undefined {
+  let p = node.parent;
+  while (p && !FUNCTIONS.has(p.type)) p = p.parent;
+  return p;
+}
+
+const within = (node: Node, outer: Node) => outer.range![0] <= node.range![0] && node.range![1] <= outer.range![1];
 
 type Branch = Node & { consequent?: Node; alternate?: Node | null; body?: Node[] };
 
@@ -120,10 +143,19 @@ function leaves(block: Node | null | undefined): boolean {
   return last?.type === "ReturnStatement" || last?.type === "ThrowStatement";
 }
 
+type Try = Node & { block: Node; finalizer?: Node | null; handler?: Node | null };
+
 /** Whether `read` can run after `pause`, which is before it in the text, in the same function. */
 function follows(pause: Node, read: Node): boolean {
   const above = new Set<Node>();
   for (let p: Node | undefined = read; p; p = p.parent) above.add(p);
+  // A `finally` runs whatever happened before, even a return; a `catch`, when the await fails.
+  for (let p: Node | undefined = pause.parent, inner = pause; p && !FUNCTIONS.has(p.type); inner = p, p = p.parent) {
+    if (p.type !== "TryStatement") continue;
+    const { block, handler, finalizer } = p as Try;
+    if (finalizer && inner !== finalizer && above.has(finalizer)) return true;
+    if (handler && inner === block && above.has(handler)) return true;
+  }
   let child = pause;
   for (let p = pause.parent; p; child = p, p = p.parent) {
     const branch = p as Branch;
@@ -155,9 +187,20 @@ const noReadAfterAwait = {
   },
   create(context: RuleContext) {
     const options = (context.options[0] ?? {}) as { accessors?: string[] };
-    const tracked = new Set<string>(); // local names of the primitives above
-    const makers = new Map<string, "pair" | "accessor">(); // local names of what returns accessors
-    const accessors = new Set<string>(options.accessors);
+    const named = new Set<string>(options.accessors);
+    // The identifiers that declare each of these: a name can be declared again in a function.
+    const tracked = new Set<Node>(); // the primitives above
+    const makers = new Map<Node, "pair" | "accessor">(); // what returns accessors
+    const accessors = new Set<Node>();
+    /** The identifiers that declare what `node` refers to. */
+    const declarations = (node: Node): Node[] => {
+      const { name } = node as Identifier;
+      for (let scope: Scope | null = context.sourceCode.getScope(node); scope; scope = scope.upper) {
+        const variable = scope.set.get(name);
+        if (variable) return variable.defs.map((d) => d.name);
+      }
+      return [];
+    };
     const calls: { node: Node; name: string; direct: boolean }[] = [];
     const pauses: { node: Node; end: number }[] = [];
     const starts = (node: Node) => node.range![0];
@@ -168,23 +211,23 @@ const noReadAfterAwait = {
         if (!/^(@reactivly\/core|@solidjs\/signals|solid-js)(\/|$)/.test(module)) return;
         for (const s of node.specifiers) {
           const imported = String(s.imported?.name ?? s.imported?.value);
-          if (TRACKED[module]?.includes(imported)) tracked.add(s.local.name);
-          if (PAIRS.has(imported)) makers.set(s.local.name, "pair");
-          if (ACCESSORS.has(imported)) makers.set(s.local.name, "accessor");
+          if (TRACKED[module]?.includes(imported)) tracked.add(s.local);
+          if (PAIRS.has(imported)) makers.set(s.local, "pair");
+          if (ACCESSORS.has(imported)) makers.set(s.local, "accessor");
         }
       },
       VariableDeclarator(node: Node & { id: Node; init?: Node | null }) {
         if (node.init?.type !== "CallExpression") return;
         const callee = (node.init as CallExpression).callee;
-        const made = callee.type === "Identifier" ? makers.get((callee as Identifier).name) : undefined;
+        const made = callee.type === "Identifier" ? declarations(callee).map((d) => makers.get(d)).find(Boolean) : undefined;
         if (made === "pair" && node.id.type === "ArrayPattern") {
           const first = (node.id as Node & { elements: (Node | null)[] }).elements[0];
-          if (first?.type === "Identifier") accessors.add((first as Identifier).name);
+          if (first?.type === "Identifier") accessors.add(first);
         } else if (
           node.id.type === "Identifier" &&
           (made === "accessor" || (callee.type === "MemberExpression" && SOURCES.has(calleeName(node.init) ?? "")))
         ) {
-          accessors.add((node.id as Identifier).name);
+          accessors.add(node.id);
         }
       },
       AwaitExpression(node: Node) {
@@ -206,13 +249,16 @@ const noReadAfterAwait = {
       "Program:exit"() {
         for (const { node, name, direct } of calls) {
           // `items$`: the usual name of a table accessor, often imported from another file.
-          if (!direct && !accessors.has(name) && !name.endsWith("$")) continue;
-          const fn = enclosingFunction(node);
+          const known = () => declarations((node as CallExpression).callee).some((d) => accessors.has(d));
+          if (!direct && !named.has(name) && !name.endsWith("$") && !known()) continue;
+          const fns = enclosingFunctions(node);
+          const fn = fns.at(-1);
           const call = fn?.parent as (CallExpression & { arguments?: Node[] }) | undefined;
           if (!fn || call?.type !== "CallExpression" || call.arguments?.[0] !== fn) continue;
-          if (call.callee.type !== "Identifier" || !tracked.has((call.callee as Identifier).name)) continue;
+          if (call.callee.type !== "Identifier" || !declarations(call.callee).some((d) => tracked.has(d))) continue;
           const late = pauses.some(
-            (p) => p.end <= starts(node) && enclosingFunction(p.node) === fn && follows(p.node, node),
+            // Before the call, or in its arguments: they are waited for, then it is called.
+            (p) => (p.end <= starts(node) || within(p.node, node)) && fns.includes(suspended(p.node)!) && follows(p.node, node),
           );
           if (late) context.report({ node, messageId: "late", data: { name } });
         }

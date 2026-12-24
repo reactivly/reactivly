@@ -230,7 +230,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 if (error instanceof NotReadyError) return void (notReady = error);
                 counters.errors++;
                 failures = retries(error) ? failures + 1 : 0;
-                if (!sourceDown && (failures === 0 || failures > attempts))
+                if (!sourceDown && (failures === 0 || failures >= attempts))
                   publish({ status: "error", error, value: last });
               },
             )

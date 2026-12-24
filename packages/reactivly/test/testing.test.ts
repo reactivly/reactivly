@@ -7,6 +7,7 @@ import type { MysqlListener } from "../src/mysql/index.js";
 import type { PgListener } from "../src/pg/index.js";
 import type { SqliteListener } from "../src/sqlite/index.js";
 import { createTestSource, watchLive } from "../src/testing/index.js";
+import { settle } from "./helpers/time.js";
 
 const messages = pgTable("messages", { id: serial("id"), ownerId: text("owner_id") });
 
@@ -39,6 +40,22 @@ describe("createTestSource", () => {
     source.recover();
     expect(await jobs.next()).toBe(2);
     await jobs.stop();
+  });
+
+  it("a reader that comes while the source is down gets the error", async () => {
+    const source = createTestSource();
+    const read = () => source.channel("a")();
+    source.fail(new Error("down"));
+    const watched = watchLive(read);
+    expect(await watched.nextState((s) => s.status === "error")).toMatchObject({ error: { message: "down" } });
+    source.recover();
+    await watched.next();
+    const later = watchLive(() => source.channel("b")());
+    await later.next();
+    await settle(5);
+    expect(later.states.some((s) => s.status === "error")).toBe(false);
+    await watched.stop();
+    await later.stop();
   });
 
   it("targets the readers of a value, as the PostgreSQL listener", async () => {

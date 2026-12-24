@@ -51,7 +51,14 @@ const nameOf = (table: TableRef, target?: TestSourceTarget) =>
  * ```
  */
 export function createTestSource(): TestSource {
-  const channels = createChannels({ start() {}, stop() {} });
+  /** Set while the source is down: what is read meanwhile fails too, as with a real listener. */
+  let down: { error: unknown } | undefined;
+  const channels = createChannels({
+    start() {
+      if (down) throw down.error;
+    },
+    stop() {},
+  });
   return {
     table: (table, target) => tableAccessor(table, channels.channel(nameOf(table, target))),
     channel: (name) => channels.channel(JSON.stringify([CHANNEL, name])),
@@ -68,8 +75,14 @@ export function createTestSource(): TestSource {
       }
     },
     notify: (name) => channels.notify(JSON.stringify([CHANNEL, name])),
-    fail: channels.fail,
-    recover: channels.recover,
+    fail(error) {
+      down = { error };
+      channels.fail(error);
+    },
+    recover() {
+      down = undefined;
+      channels.recover();
+    },
   };
 }
 

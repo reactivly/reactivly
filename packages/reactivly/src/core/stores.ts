@@ -2,6 +2,7 @@
 // rows held by a plain array or object, such as `store.list.map((row) => row)`: without this, a
 // change of a row was not sent, without an error.
 import { $PROXY, deep, snapshot } from "@solidjs/signals";
+import { assign } from "./patch.js";
 
 const isObject = (value: unknown): value is object => value !== null && typeof value === "object";
 
@@ -44,9 +45,9 @@ function copyWithSnapshots(value: unknown, copies: Map<object, unknown>): unknow
   if (isStore(value)) return snapshot(deep(value));
   if (!isContainer(value)) return value;
   if (copies.has(value)) return copies.get(value);
-  const copy: Record<string | number, unknown> = Array.isArray(value) ? ([] as never) : {};
+  const copy: Record<string, unknown> = Array.isArray(value) ? (new Array(value.length) as never) : {};
   copies.set(value, copy);
-  for (const [name, item] of Object.entries(value)) copy[name] = copyWithSnapshots(item, copies);
+  for (const [name, item] of Object.entries(value)) assign(copy, name, copyWithSnapshots(item, copies));
   return copy;
 }
 

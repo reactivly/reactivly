@@ -223,6 +223,87 @@ describe("createLiveClient", () => {
     expect(subs).toHaveLength(1);
   });
 
+  it("close() or restart() from onState, while a connection is lost", () => {
+    for (const action of ["close", "restart"] as const) {
+      const { client, subs, connections, start } = setup();
+      let act = false;
+      client.follow(start, (s) => {
+        if (s.status !== "error" || act) return;
+        act = true;
+        client[action]();
+      });
+      const states: LiveState<number>[] = [];
+      client.follow(start, (s) => void states.push(s));
+      for (const s of [...subs]) s.on.onData(ready(1));
+      connections.lost[0]!();
+      vi.advanceTimersByTime(60_000);
+      expect(subs.slice(2).map((s) => s.open)).toEqual(action === "close" ? [] : [true, true]);
+      expect(states.some((s) => s.status === "error")).toBe(false);
+      client.close();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("a subscription given up stays so when the connection is lost", () => {
+    const { client, subs, connections, follow, last } = setup({ retry: { when: (e) => (e as Error).message !== "forbidden" } });
+    const { states } = follow();
+    last().on.onError(new Error("forbidden"));
+    connections.lost[0]!();
+    vi.advanceTimersByTime(60_000);
+    expect(subs).toHaveLength(1);
+    expect(states).toEqual([failed("forbidden")]);
+    client.restart();
+    expect(subs).toHaveLength(2);
+  });
+
+  it("aborts the streams that do not end with their connection", async () => {
+    const lost: (() => void)[] = [];
+    const signals: AbortSignal[] = [];
+    let ending = false;
+    const client = createLiveClient({ connect: (l) => (lost.push(l), {}), retry: { minDelay: 5 } });
+    const stop = client.follow<number>(
+      (_, { signal }) => {
+        signals.push(signal);
+        return (async function* () {
+          yield ready(1);
+          await new Promise<void>((r) => {
+            signal.addEventListener("abort", () => r());
+            if (ending) lost.push(r);
+          });
+        })();
+      },
+      () => {}
+    );
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    await wait(5);
+    lost[0]!();
+    ending = true;
+    await wait(40);
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+    // This one ends by itself at the same time: there is nothing to abort.
+    lost[2]!();
+    lost[1]!();
+    await wait(2);
+    expect(signals[1]!.aborted).toBe(false);
+    stop();
+    client.close();
+  });
+
+  it("stops reading an iterator that has no return()", async () => {
+    const client = createLiveClient({ connect: () => ({}) });
+    let calls = 0;
+    const next = async () => (calls++, await new Promise((r) => setTimeout(r, 2)), { done: false as const, value: ready(calls) });
+    const stop = client.follow<number>(() => ({ [Symbol.asyncIterator]: () => ({ next }) }), () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    const before = calls;
+    expect(before).toBeGreaterThan(1);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(calls).toBe(before);
+    client.close();
+  });
+
   it("close() stops everything, and nothing starts again", () => {
     const { client, subs, connections, follow } = setup();
     follow();

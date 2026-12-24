@@ -315,6 +315,23 @@ describe("live over store rows held by plain values", () => {
     expect(states.at(-1)).toMatchObject({ value: { box: { row: { name: "A" } } } });
   });
 
+  it("keeps the length of a list, and a __proto__ key", async () => {
+    const [store] = setup();
+    const rows: unknown[] = new Array(3);
+    rows[0] = store.list[0];
+    const parsed = JSON.parse('{"__proto__":{"label":"x"}}') as Record<string, unknown>;
+    parsed.row = store.list[0];
+    const ctrl = new AbortController();
+    const { states, done } = collect(live(() => ({ rows, parsed }), { signal: ctrl.signal }));
+    await settle();
+    ctrl.abort();
+    await done;
+    const { value } = states.at(-1) as { value: { rows: unknown[]; parsed: object } };
+    expect(value.rows).toHaveLength(3);
+    expect(JSON.stringify(value.parsed)).toContain('"__proto__":{"label":"x"}');
+    expect(Object.getPrototypeOf(value.parsed)).toBe(Object.prototype);
+  });
+
   it("leaves other values alone: instances, dates, cycles", async () => {
     const [store] = setup();
     class Price {

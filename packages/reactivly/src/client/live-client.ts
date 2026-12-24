@@ -97,8 +97,12 @@ interface Follow {
   halt(): void;
   /** Halts, and forgets the last value. */
   reset(): void;
-  fail(error: unknown): void;
+  /** The connection is gone: what to call for the subscription on now, if it is still the same. */
+  losing(): () => void;
 }
+
+/** How a subscription ends: no longer wanted, by itself, or with its connection. */
+type End = "stopped" | "over" | "lost";
 
 /**
  * Follows live procedures over one shared connection, whatever the transport.
@@ -141,7 +145,8 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       gone = true;
       if (!mine || connection !== mine) return;
       disconnect();
-      for (const follow of [...follows]) follow.fail(new Error("The connection was lost"));
+      // Each one as it is now: `onState` may stop or restart the next ones.
+      for (const lose of [...follows].map((follow) => follow.losing())) lose();
     });
     if (gone) {
       close(value);
@@ -158,7 +163,8 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
     ) {
       /** Changes when a subscription ends: what the previous ones still send is ignored. */
       let turn = 0;
-      let cancel: ((over: boolean) => void) | undefined;
+      /** Defined while a subscription is on. */
+      let cancel: ((how: End) => void) | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let delay = minDelay;
       /** What `onState` got last. */
@@ -184,18 +190,17 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         }
       };
 
-      /** `over`: the subscription ended by itself. */
-      const halt = (over = false) => {
+      const halt = (how: End = "stopped") => {
         turn++;
         clearTimeout(timer);
         const stop = cancel;
         cancel = undefined;
-        stop?.(over);
+        stop?.(how);
       };
 
-      const ended = (error: unknown, failed: boolean, over = true) => {
+      const ended = (error: unknown, failed: boolean, how: End = "over") => {
         const worked = valueOf(received) !== undefined;
-        halt(over);
+        halt(how);
         if (failed || !worked) {
           const mine = turn;
           show({ status: "error", error: { message: messageOf(error) }, ...valueOf(shown) });
@@ -212,7 +217,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         try {
           received = applyLiveUpdate(received, update);
         } catch (error) {
-          return ended(error, true, false); // a patch that does not apply: start again from a whole value
+          return ended(error, true, "stopped"); // a patch that does not apply: start again from a whole value
         }
         if (received.status === "error") show({ ...valueOf(shown), ...received });
         // A subscription started again loads: what is shown stays until its first value.
@@ -224,9 +229,12 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         const mine = turn;
         const ctrl = new AbortController();
         let subscription: LiveSubscription<T> | undefined;
-        cancel = (over) => {
-          // Nothing left to abort when it is over: oRPC would throw on a closed socket.
-          if (!over) ctrl.abort();
+        let over = false;
+        cancel = (how) => {
+          if (how === "stopped") ctrl.abort();
+          // Most streams end with their connection, a moment later: the others are aborted. Nothing
+          // is left to abort in one that is over, and oRPC would throw on its closed socket.
+          if (how === "lost") setTimeout(() => !over && ctrl.abort());
           if (subscription && "unsubscribe" in subscription) subscription.unsubscribe();
         };
         received = undefined;
@@ -234,8 +242,14 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         const on: LiveSubscriber<T> = {
           signal: ctrl.signal,
           onData: (update) => void (mine === turn && receive(update)),
-          onError: (error) => void (mine === turn && ended(error, true)),
-          onComplete: () => void (mine === turn && ended(new Error("The subscription ended without a value"), false)),
+          onError: (error) => {
+            over = true;
+            if (mine === turn) ended(error, true);
+          },
+          onComplete: () => {
+            over = true;
+            if (mine === turn) ended(new Error("The subscription ended without a value"), false);
+          },
         };
         try {
           subscription = start(connected(), on);
@@ -254,7 +268,12 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
           delay = minDelay;
           if (shown) show({ status: "loading" });
         },
-        fail: (error) => ended(error, true),
+        losing() {
+          // One waiting for its next attempt, or for `restart()`, loses nothing.
+          if (!cancel) return () => {};
+          const mine = turn;
+          return () => void (mine === turn && ended(new Error("The connection was lost"), true, "lost"));
+        },
       };
       follows.add(entry);
       begin();
@@ -295,6 +314,7 @@ async function drain<T>(
     for (;;) {
       const next = await iterator.next();
       if (next.done) return on.onComplete();
+      if (on.signal.aborted) return; // `return` is optional: an iterator without it would go on
       on.onData(next.value);
     }
   } catch (error) {

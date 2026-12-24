@@ -180,8 +180,9 @@ const stop = feed.follow(
 feed.restart(); // the account changed
 ```
 
-tRPC resumes what a network cut interrupted, but not a subscription the server refused (an expired
-token) or ended: this does. In React: `useEffect(() => feed.follow(start, setState), [])`.
+tRPC resumes what a network cut interrupted, but not a subscription the server refused or ended:
+this does, on the same connection. When the server reads the token as the connection opens, as here,
+an expired one is only replaced by a new connection: call `feed.restart()`. In React: `useEffect(() => feed.follow(start, setState), [])`.
 
 #### Large lists: send patches
 
@@ -483,6 +484,7 @@ const inbox = createLiveQuery(async (user: string) => {
 - A statement notifies once per distinct value, however many rows it touches. On 100,000 rows inserted at once, the triggers added about 0.2 s (100 values) to 0.4 s (100,000 values) to an insert of 0.25 s.
 - `value` is compared with what PostgreSQL writes for `column::text`: a `uuid` in lower case, for example.
 - Several columns can have their triggers, along with those of `notifyTriggerSql(table)`. A `by` trigger does not notify `listener.table(table)` alone.
+- The value is in the name of the channel. PostgreSQL has no permission on channels: any role connected to the database can listen to one it can name, and learn when the rows of that value change (never their content).
 - A channel name is at most 63 bytes in PostgreSQL: longer ones are replaced by a hash, on both sides.
 
 Whether a user may read these rows is yours to check, in the procedure: take `user` from the session, not from the input.
