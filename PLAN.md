@@ -91,6 +91,7 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 | Debounce                 | `await sleep(ms, undefined, { signal })` en tête du calcul async                                 |
 | Invalidation manuelle    | `refresh(posts)` dans une mutation                                                               |
 | Lecture ponctuelle async | `await resolve(() => posts())` dans une mutation                                                 |
+| Relire après écriture    | La valeur renvoyée par le setter, ou `flush(() => setX(…))` : pas de primitive maison            |
 
 ### Mise en place de la session dans le transport
 
@@ -115,7 +116,7 @@ counter: t.procedure.subscription(async function* ({ signal }) {
 | `createErrorBoundary`            | `live`              | État `error` ; la reprise est automatique au prochain changement de dépendance |
 | `isPending`                      | `live`              | `refreshing`                                                                   |
 | `deep` + `snapshot`              | `live`              | Suivi complet et sérialisation des stores et projections                       |
-| `flush`                          | tests               | Appliquer les écritures immédiatement                                          |
+| `flush`                          | utilisateur, tests  | Appliquer les écritures immédiatement                                          |
 
 Non utilisés côté serveur : `action`, `createOptimistic` (réservés à un futur client Solid), `createContext` (portée implicite écartée).
 

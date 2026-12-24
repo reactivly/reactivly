@@ -563,8 +563,32 @@ Everything else is plain Solid:
 | Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
 | Rows change often and little (positions, counters) | `live(fn, { signal, key: "id", partial: true })` |
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
+| Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
+
+### Reading a value right after writing it
+
+Solid groups writes: they apply together, a microtask later. Until then, a read gives the previous value.
+
+```ts
+const [round, setRound] = createSignal(1);
+setRound(2);
+round();                              // 1: not applied yet
+```
+
+Three ways, all from Solid:
+
+```ts
+const next = setRound((n) => n + 1);  // the setter returns the new value, and the updater
+                                      // starts from the last write: enough most of the time
+import { flush } from "@solidjs/signals";
+flush(() => setRound(5));             // applies now: signals, stores and memos are up to date after it
+round();                              // 5
+```
+
+Use `flush(() => …)` in a mutation or a socket handler, around all its writes at once: subscribers get one update.
+Inside an effect it does not help, since a flush is already going on: use the value the setter returned.
 
 ### Two rules from Solid
 
