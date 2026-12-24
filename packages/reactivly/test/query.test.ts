@@ -287,13 +287,13 @@ describe("createLiveQuery", () => {
     /** A query over a signal, whose runs fail as told; reads it through live(). */
     function failing(retry: LiveQueryOptions["retry"]) {
       const [n, setN] = createSignal(0);
-      const state = { fail: undefined as string | undefined, runs: [] as number[] };
+      const state = { fail: undefined as string | undefined, times: Infinity, runs: [] as number[] };
       const query = createLiveQuery(
         async () => {
           const value = n();
           state.runs.push(performance.now());
           await tick(1);
-          if (state.fail) throw new Error(state.fail);
+          if (state.fail && state.times-- > 0) throw new Error(state.fail);
           return value;
         },
         { retry },
@@ -307,10 +307,9 @@ describe("createLiveQuery", () => {
       const { state, setN, states, stop } = failing({ minDelay: 40, maxDelay: 80 });
       await until(() => states.at(-1)?.status === "ready");
       state.fail = "down";
+      state.times = 4;
       state.runs.length = 0;
       setN(1);
-      await until(() => state.runs.length === 4);
-      state.fail = undefined;
       await until(() => state.runs.length === 5);
       await settle(100);
       await stop();
@@ -325,10 +324,10 @@ describe("createLiveQuery", () => {
     it("stays loading without a first value", async () => {
       const { state, states, stop } = failing(true);
       state.fail = "down";
-      await until(() => state.runs.length === 2);
-      state.fail = undefined;
+      state.times = 1;
       await until(() => states.at(-1)?.status === "ready");
       await stop();
+      expect(state.runs).toHaveLength(2);
       expect(states).toEqual([{ status: "loading" }, ready(0)]);
     });
 
@@ -395,6 +394,62 @@ describe("createLiveQuery", () => {
       await until(() => states.at(-1)?.status === "error");
       await stop();
       expect(states.at(-1)).toEqual({ status: "error", error: { message: "down" } });
+    });
+  });
+
+  describe("every", () => {
+    it("runs again while someone reads it, once for all its readers", async () => {
+      let runs = 0;
+      const query = createLiveQuery(async () => (await tick(1), ++runs), { every: 40 });
+      const ctrl = new AbortController();
+      const a = collect(live(() => query(), { signal: ctrl.signal }));
+      const b = collect(live(() => query(), { signal: ctrl.signal }));
+      await until(() => Math.min(a.states.length, b.states.length) >= 5);
+      ctrl.abort();
+      await Promise.all([a.done, b.done]);
+      const first = [{ status: "loading" }, ready(1), ready(2), ready(3), ready(4)];
+      expect(a.states.slice(0, 5)).toEqual(first);
+      expect(b.states.slice(0, 5)).toEqual(first);
+      await settle();
+      const before = runs;
+      await settle(150);
+      expect(runs).toBe(before); // no reader: no run
+    });
+
+    it("counts from the last run: a change postpones the next one", async () => {
+      const [n, setN] = createSignal(0);
+      let runs = 0;
+      const query = createLiveQuery(async () => (n(), ++runs), { every: 200 });
+      const ctrl = new AbortController();
+      const { done } = collect(live(() => query(), { signal: ctrl.signal }));
+      for (let i = 1; i <= 6; i++) {
+        await settle(50);
+        setN(i);
+      }
+      await settle();
+      expect(runs).toBe(7); // the changes only
+      await until(() => runs === 8);
+      ctrl.abort();
+      await done;
+    });
+
+    it("goes on after an error, with or without retry", async () => {
+      for (const retry of [false, { minDelay: 5 }]) {
+        let runs = 0;
+        const query = createLiveQuery(
+          async () => {
+            if (++runs === 2) throw new Error("down");
+            return runs;
+          },
+          { every: 20, retry },
+        );
+        const ctrl = new AbortController();
+        const { states, done } = collect(live(() => query(), { signal: ctrl.signal }));
+        await until(() => runs >= 4);
+        ctrl.abort();
+        await done;
+        expect(states.some((s) => s.status === "error")).toBe(!retry);
+      }
     });
   });
 

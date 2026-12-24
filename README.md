@@ -363,10 +363,12 @@ A query shared by every reader, declared **at module level** and read like a sig
 - A query runs while someone reads it, and is released after its last reader leaves.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
+- `options.every`: runs the query again this many ms after its last run, for a result that changes without a notification (time passing, another service). Shared by its readers, and only while there are some.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts
 const ranking = createLiveQuery(readRanking, {
+  every: 30_000,
   retry: { when: (error) => !(error instanceof Refused) }, // or `true`
 });
 ```
@@ -515,6 +517,8 @@ Everything else is plain Solid:
 | Global state | `createSignal` / `createStore` at module level |
 | Clients that stop reading, over WebSocket | `dropSlowClients(wss.clients)` |
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
+| A result that changes with time | `createLiveQuery(fn, { every: 30_000 })` |
+| A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
 | Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |

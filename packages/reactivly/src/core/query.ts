@@ -47,6 +47,11 @@ export interface LiveQueryOptions {
    * value instead of getting the error. A change of what it read runs it at once. Off by default.
    */
   retry?: boolean | LiveQueryRetry;
+  /**
+   * Runs the query again this long after its last run, in ms, while someone reads it: for a result
+   * that changes without a notification (time passing, data of another service).
+   */
+  every?: number;
 }
 
 type State<T> =
@@ -91,6 +96,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
+  const { every } = options;
   const retry = options.retry === true ? {} : options.retry || undefined;
   const { minDelay = 250, maxDelay = 10_000, attempts = Infinity } = retry ?? {};
   const retries = (error: unknown): boolean => {
@@ -197,7 +203,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 // ±25%: the queries that failed together do not all run at the same instant.
                 const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
                 timer = setTimeout(run, delay * (0.75 + Math.random() * 0.5));
-              }
+              } else if (every) timer = setTimeout(run, every);
             });
         }
         onCleanup(() => {
