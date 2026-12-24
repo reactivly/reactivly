@@ -9,7 +9,7 @@ watching a value that depends on it receives the new value. You never write inva
 
 ![instant updates](https://raw.githubusercontent.com/reactivly/reactivly/main/reactivly.gif "Reactivly")
 
-- **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `yield* live(fn, { signal })`.
+- **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `subscription(live(fn))`.
 - **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.
 - **Global or per connection, by where you declare it.** Module level is shared by every client; inside a connection's `createRoot` it belongs to that client.
 - **External sources.** Postgres tables (LISTEN/NOTIFY), SQLite tables and files, only watched while someone reads them.
@@ -87,12 +87,8 @@ export function createContext({ res }: CreateWSSContextFnOptions) {
 const t = initTRPC.context<typeof createContext>().create();
 
 export const router = t.router({
-  counter: t.procedure.subscription(async function* ({ signal }) {
-    yield* live(counter, { signal });
-  }),
-  posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(ctx.session.posts, { signal });
-  }),
+  counter: t.procedure.subscription(live(counter)),
+  posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
   increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
 });
 ```
@@ -106,9 +102,7 @@ import { live } from "@reactivly/core";
 
 const base = os.$context<{ session: Session }>();
 const router = {
-  posts: base.handler(async function* ({ context, signal }) {
-    yield* live(context.session.posts, { signal });
-  }),
+  posts: base.handler(live(({ context }) => context.session.posts)),
 };
 
 const handler = new RPCHandler(router);
@@ -203,9 +197,7 @@ Give `live` the key of the rows and a list is sent whole once, then as patches o
 already has (rows added, updated, removed, and the order when rows moved):
 
 ```ts
-posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-  yield* live(ctx.session.posts, { signal, key: "id" });
-}),
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { key: "id" })),
 ```
 
 In React, `useLive` applies them: nothing to change. Without it, apply each update with `@reactivly/core/client` (any runtime):
@@ -240,7 +232,7 @@ With `partial: true`, a row sends only the properties that changed, not the whol
 positions, counters, statuses.
 
 ```ts
-yield* live(() => players(), { signal, key: "id", partial: true });
+players: t.procedure.subscription(live(players, { key: "id", partial: true })),
 // { status: "patch", patch: { key: "id", changed: [["42", { x: 12 }]] }, refreshing: false }
 ```
 
@@ -266,7 +258,7 @@ export const createSession = (me: string) =>
   });
 
 // procedure
-yield* live(() => ctx.session.others(), { signal, key: "id" });
+others: t.procedure.subscription(live(({ ctx }) => ctx.session.others, { key: "id" })),
 ```
 
 A change of a shared row sends each client a patch of its own view. A change that leaves a view
@@ -277,12 +269,20 @@ content as what the client already has is not sent again, even as a new array.
 
 ### `live(fn, options?)` — `@reactivly/core`
 
-Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
+A live procedure: pass it to tRPC's `subscription` or oRPC's `handler`. It sends the `LiveState<T>` of a reactive read,
+then again each time the read changes.
 
-- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
-- `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
+```ts
+counter: t.procedure.subscription(live(counter)),
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
+byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsByLength(input))),
+```
+
+- `fn` gets what the transport calls the procedure with (`{ ctx, input }` in tRPC, `{ context, input }` in oRPC), and returns a value or an accessor: `ctx.session.posts` and `ctx.session.posts()` are the same. It runs again at each change, so it only reads: no side effect.
+- It can read anything reactive: an accessor (`counter`), a memo, a live query (`postsByLength(minLength())`), a store or a projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
+- The subscription ends with the client's: everything created for it is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
-- `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
+- `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The procedure then sends `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
 - `options.partial`: with `key`, sends only the properties that changed in a row (`changed`, below). Off by default. Clients need `@reactivly/core` 0.5 or later.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
@@ -292,6 +292,23 @@ sent, and what a stuck client does not read piles up in the server's memory. Cut
 
 Identical consecutive states are not sent twice. An error keeps the stream open: it recovers on the next change of a
 dependency.
+
+#### Around a subscription: `liveStream(fn, options?)`
+
+`live(fn)` serves `liveStream`, an `AsyncGenerator` of the same states. Use it to do something before or after the
+subscription, or outside of a procedure. It takes the options of `live`, and `signal`: do not forget it, or the
+subscription may outlive its client.
+
+```ts
+messages: t.procedure.subscription(async function* ({ ctx, signal }) {
+  const room = await join(ctx.user);
+  try {
+    yield* liveStream(() => room.messages(), { signal });
+  } finally {
+    room.leave();
+  }
+}),
+```
 
 #### Patches (`key`)
 
@@ -640,8 +657,8 @@ Everything else is plain Solid:
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
-| Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
-| Rows change often and little (positions, counters) | `live(fn, { signal, key: "id", partial: true })` |
+| Large list, few rows change at a time | `live(fn, { key: "id" })`, applied with `@reactivly/core/client` or `/react` |
+| Rows change often and little (positions, counters) | `live(fn, { key: "id", partial: true })` |
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
 | Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |

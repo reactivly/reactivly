@@ -9,7 +9,7 @@ import { createHTTPServer } from "@trpc/server/adapters/standalone";
 import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
-import { dropSlowClients, live } from "../src/index.js";
+import { dropSlowClients, liveStream } from "../src/index.js";
 import { tick, until } from "./helpers/time.js";
 
 const cleanups: (() => unknown)[] = [];
@@ -23,7 +23,7 @@ function source() {
   const [text, setText] = createSignal("");
   const state = { sent: 0 };
   async function* stream(signal?: AbortSignal) {
-    for await (const s of live(text, { signal })) {
+    for await (const s of liveStream(text, { signal })) {
       state.sent++;
       yield s;
     }

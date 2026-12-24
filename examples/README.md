@@ -8,7 +8,7 @@ The same server state, served by two RPC libraries, each over **WebSocket and SS
 | [`trpc`](trpc) | tRPC v11 + React (`@trpc/tanstack-react-query`). WebSocket (`wsLink`) or SSE (`httpSubscriptionLink`, mutations over `httpBatchLink`). |
 | [`orpc`](orpc) | oRPC + React (`@orpc/tanstack-query`, `useLive`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`). |
 
-The routers only differ by their RPC library's API: every live procedure is `yield* live(…, { signal })`.
+The routers only differ by their RPC library's API: every live procedure is `live(…)`.
 Each server listens on one port for both transports; the page picks one with `?transport=ws` (default) or
 `?transport=sse`, and links to the other.
 

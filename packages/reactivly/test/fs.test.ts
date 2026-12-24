@@ -2,7 +2,7 @@ import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { live, type LiveState } from "../src/index.js";
+import { liveStream, type LiveState } from "../src/index.js";
 import { watchFile } from "../src/fs/index.js";
 import { settle } from "./helpers/time.js";
 
@@ -25,7 +25,7 @@ describe("watchFile", () => {
     const ctrl = new AbortController();
     const states: LiveState<string>[] = [];
     const done = (async () => {
-      for await (const s of live(content, { signal: ctrl.signal })) states.push(s);
+      for await (const s of liveStream(content, { signal: ctrl.signal })) states.push(s);
     })();
 
     await settle(100);
@@ -50,7 +50,7 @@ describe("watchFile", () => {
     const ctrl = new AbortController();
     const states: LiveState<string>[] = [];
     const done = (async () => {
-      for await (const s of live(content, { signal: ctrl.signal })) states.push(s);
+      for await (const s of liveStream(content, { signal: ctrl.signal })) states.push(s);
     })();
     await settle(100);
     await rm(file);
@@ -71,7 +71,7 @@ describe("watchFile", () => {
     const ctrl = new AbortController();
     const states: LiveState<string>[] = [];
     const done = (async () => {
-      for await (const s of live(content, { signal: ctrl.signal })) states.push(s);
+      for await (const s of liveStream(content, { signal: ctrl.signal })) states.push(s);
     })();
     await settle(50);
     ctrl.abort();

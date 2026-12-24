@@ -1,5 +1,5 @@
-export { live } from "./core/live.js";
-export type { LiveOptions, LivePatchOptions } from "./core/live.js";
+export { live, liveStream } from "./core/live.js";
+export type { LiveCall, LiveOptions, LivePatchOptions, LiveRead, LiveStreamOptions } from "./core/live.js";
 export type {
   LiveError,
   LiveKey,

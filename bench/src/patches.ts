@@ -7,7 +7,7 @@
 // For each kind of change, the bytes sent (JSON, as tRPC and oRPC send it) and the server time
 // per update, patches against whole values.
 import { createProjection, createSignal, flush } from "@solidjs/signals";
-import { live } from "@reactivly/core";
+import { liveStream } from "@reactivly/core";
 
 const size = Number(process.argv[2] ?? 1000);
 const updates = Number(process.argv[3] ?? 20);
@@ -66,7 +66,7 @@ async function measure(change: Change, fresh: boolean, keyed: boolean) {
   const [source, setSource] = createSignal(rows);
   const projection = createProjection<Post[]>(() => source(), [], { key: "id" });
   const read = fresh ? () => structuredClone(source()) : () => projection;
-  const gen = keyed ? live(read, { key: "id" }) : live(read);
+  const gen = keyed ? liveStream(read, { key: "id" }) : liveStream(read);
   await gen.next(); // the whole list: the same in both modes
   let bytes = 0;
   let patches = 0;

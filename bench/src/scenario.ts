@@ -30,7 +30,7 @@ import {
   type Accessor,
 } from "@solidjs/signals";
 import pg from "pg";
-import { createLiveQuery, live } from "@reactivly/core";
+import { createLiveQuery, liveStream } from "@reactivly/core";
 import { channelFor, createPgListener } from "@reactivly/core/pg";
 
 export interface ScenarioConfig {
@@ -253,7 +253,7 @@ function subscribe(source: Accessor<Row[]>, client: number) {
   let lastSeen = Infinity; // first value: the baseline, not a change
   let first = true;
   return (async () => {
-    for await (const state of live(source, { signal: ctrl.signal })) {
+    for await (const state of liveStream(source, { signal: ctrl.signal })) {
       if (state.status === "error") errors++;
       if (state.status !== "ready" || state.value === undefined) continue;
       if (first) {

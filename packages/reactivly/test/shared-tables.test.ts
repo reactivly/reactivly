@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pgTable, serial } from "drizzle-orm/pg-core";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
-import { createLiveQuery, live, type LiveState } from "../src/index.js";
+import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
 import { createChannels, quoteIdent, quoteLiteral, tableAccessor, tableName } from "../src/shared/tables.js";
 import { settle, tick } from "./helpers/time.js";
 
@@ -10,7 +10,7 @@ function observe<T>(fn: () => T) {
   const ctrl = new AbortController();
   const states: LiveState<T>[] = [];
   const done = (async () => {
-    for await (const s of live(fn, { signal: ctrl.signal })) states.push(s);
+    for await (const s of liveStream(fn, { signal: ctrl.signal })) states.push(s);
   })();
   return {
     states,

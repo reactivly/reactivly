@@ -7,7 +7,7 @@ import { os, type RouterClient } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/node";
 import { createMemo, createSignal, onCleanup } from "@solidjs/signals";
 import { createServer } from "node:http";
-import { live } from "@reactivly/core";
+import { liveStream } from "@reactivly/core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const [tick, setTick] = createSignal(0);
@@ -18,7 +18,7 @@ let aborted = 0;
 const router = {
   stream: os.handler(async function* ({ signal }) {
     signal?.addEventListener("abort", () => aborted++);
-    yield* live(tracked, { signal });
+    yield* liveStream(tracked, { signal });
   }),
 };
 const handler = new RPCHandler(router);
