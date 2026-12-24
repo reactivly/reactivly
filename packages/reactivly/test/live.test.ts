@@ -285,7 +285,7 @@ describe("live over store rows held by plain values", () => {
     const updates: unknown[] = [];
     let state: LiveState<Row[]> | undefined;
     const done = (async () => {
-      for await (const u of liveStream(view, { signal: ctrl.signal, key: "id" })) {
+      for await (const u of liveStream(view, { signal: ctrl.signal, patch: "id" })) {
         updates.push(u);
         state = applyLiveUpdate(state, u);
       }
@@ -295,7 +295,7 @@ describe("live over store rows held by plain values", () => {
     await settle();
     ctrl.abort();
     await done;
-    expect(updates[1]).toMatchObject({ status: "patch", patch: { updated: [{ id: 1, name: "A" }] } });
+    expect(updates[1]).toMatchObject({ status: "patch", patch: { key: "id", in: [[1, { set: { name: "A" } }]] } });
     expect(state).toMatchObject({ value: [{ name: "A" }, { name: "b" }] });
   });
 

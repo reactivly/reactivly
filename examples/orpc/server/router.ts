@@ -32,8 +32,8 @@ export const router = {
     .handler(({ context, input }) => void context.session.setUser(input.name)),
   logout: base.handler(({ context }) => void context.session.setUser(null)),
 
-  // Session state × database. With `key`, the list is sent whole once, then as patches.
-  posts: base.handler(live(({ context }) => context.session.posts, { key: "id" })),
+  // Session state × database. With `patch`, the list is sent whole once, then as patches.
+  posts: base.handler(live(({ context }) => context.session.posts, { patch: "id" })),
   setMinLength: base
     .input(z.object({ value: z.number().int().min(0).max(20) }))
     .handler(({ context, input }) => void context.session.setMinLength(input.value)),

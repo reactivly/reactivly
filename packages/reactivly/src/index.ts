@@ -3,10 +3,10 @@ export type { LiveCall, LiveOptions, LivePatchOptions, LiveRead, LiveStreamOptio
 export type {
   LiveError,
   LiveKey,
-  LiveKeyOf,
+  LiveListPatch,
+  LiveObjectPatch,
   LivePatch,
-  LiveRow,
-  LiveRowChange,
+  LivePatchKeys,
   LiveState,
   LiveUpdate,
 } from "./core/protocol.js";

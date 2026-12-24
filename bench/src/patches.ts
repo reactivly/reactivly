@@ -1,4 +1,4 @@
-// Payload of `live(fn, { key })` against whole values, on a realistic list. No database: a
+// Payload of `live(fn, { patch })` against whole values, on a realistic list. No database: a
 // signal holds the rows, read either through a keyed projection (unchanged rows keep their
 // reference) or directly as fresh objects each time (what a query returns).
 //
@@ -66,13 +66,13 @@ async function measure(change: Change, fresh: boolean, keyed: boolean) {
   const [source, setSource] = createSignal(rows);
   const projection = createProjection<Post[]>(() => source(), [], { key: "id" });
   const read = fresh ? () => structuredClone(source()) : () => projection;
-  const gen = keyed ? liveStream(read, { key: "id" }) : liveStream(read);
+  const gen = keyed ? liveStream(read, { patch: "id" }) : liveStream(read);
   await gen.next(); // the whole list: the same in both modes
   let bytes = 0;
   let patches = 0;
   let whole = 0;
   // Computed before the clock starts. A change that leaves the same content (reversing one row)
-  // is dropped: `live` sends nothing for it with `key`, so waiting for it would never end.
+  // is dropped: `live` sends nothing for it with `patch`, so waiting for it would never end.
   const steps: Post[][] = [];
   for (let i = 1; i <= updates; i++) {
     const after = change(rows, i);

@@ -126,7 +126,7 @@ describe("watchLive", () => {
     const t = initTRPC.create();
     const router = t.router({
       rows: t.procedure.subscription(async function* ({ signal }) {
-        yield* liveStream(rows, { signal, key: "id" });
+        yield* liveStream(rows, { signal, patch: "id" });
       }),
     });
     const ctrl = new AbortController();
