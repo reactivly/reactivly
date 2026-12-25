@@ -31,7 +31,7 @@ describe("reactivly/live-query-at-module-level", () => {
 });
 
 describe("reactivly/no-read-after-await", () => {
-  const head = `import { createLiveQuery, live } from "@reactivly/core";
+  const head = `import { createLiveQuery, createLiveTask, live } from "@reactivly/core";
     import { createMemo, createSignal, untrack } from "@solidjs/signals";
     import { posts$, helper } from "./state";
     const items = listener.table(table);
@@ -78,6 +78,7 @@ describe("reactivly/no-read-after-await", () => {
   });
 
   it.each([
+    ["the action of a live task, which follows nothing", `createLiveTask(posts$, async () => { await db(); return min() + posts$(); }, { retry: true });`],
     ["reads before the await", `createLiveQuery(async () => { const m = min(); return await db(items(), m); });`],
     ["what the await waits for", `createLiveQuery(async () => (await db(min())).length);`],
     ["the other branch", `createLiveQuery(async (a) => { if (a) { return (await db()).x; } else { return min(); } });`],

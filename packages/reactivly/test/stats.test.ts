@@ -25,7 +25,7 @@ describe("liveStats", () => {
     };
     const readers = Promise.all([read(1), read(1), read(2)]);
     await settle(20);
-    expect(since(before)).toEqual({ subscriptions: 3, queries: 2, runs: 2, errors: 0, retries: 0 });
+    expect(since(before)).toEqual({ subscriptions: 3, queries: 2, runs: 2, errors: 0, retries: 0, tasks: 0, taskRuns: 0, taskErrors: 0, taskRetries: 0 });
     setN(1);
     await settle();
     expect(since(before)).toMatchObject({ runs: 4, errors: 2, retries: 0 });

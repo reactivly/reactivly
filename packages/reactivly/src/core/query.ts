@@ -11,6 +11,7 @@ import {
 } from "@solidjs/signals";
 import { originalError, tell } from "./errors.js";
 import { sameResult } from "./patch.js";
+import { createRunner, type RetryOptions } from "./runner.js";
 import { counters } from "./stats.js";
 import { insideLive, markLiveQuery, reportWaiting, withWaiting } from "./waiting.js";
 
@@ -28,19 +29,16 @@ export type LiveQueryKey =
 /** A live query: call it with its arguments to read its latest value. */
 export type LiveQuery<A extends LiveQueryKey[], T> = (...args: A) => T;
 
-export interface LiveQueryRetry {
-  /** First delay before running again, in ms. Defaults to 250. */
-  minDelay?: number;
-  /** The delay doubles at each failure in a row, up to this, in ms. Defaults to 10 000. */
-  maxDelay?: number;
+export interface LiveQueryRetry extends RetryOptions {
   /**
    * After this many failures in a row, the readers get the error, and the attempts go on.
    * Never by default: they keep the last value, or stay loading, until an attempt succeeds.
    */
   attempts?: number;
   /**
-   * Called with every error: only decides, see `onError` to log. `false` for a final refusal (not allowed, not found): the readers get
-   * it at once, and the query waits for the next change. Every error is retried by default.
+   * Called with every error: only decides, see `onError` to log. `false` for a final refusal (not
+   * allowed, not found): the readers get it at once, and the query waits for the next change. Every
+   * error is retried by default.
    */
   when?: (error: unknown) => boolean;
 }
@@ -102,17 +100,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
-  const retry = options.retry === true ? {} : options.retry || undefined;
-  const { minDelay = 250, maxDelay = 10_000, attempts = Infinity } = retry ?? {};
-  const retries = (error: unknown): boolean => {
-    try {
-      return retry !== undefined && (retry.when?.(error) ?? true);
-    } catch {
-      return false; // `when` itself fails: the readers get the error of the query
-    }
-  };
-
-  const { onError } = options;
+  const { onError, retry } = options;
+  const { attempts = Infinity } = typeof retry === "object" ? retry : {};
 
   // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
   const call = (args: A) => withWaiting(undefined, () => fn(...args));
@@ -135,16 +124,12 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           },
         );
         let last: { current: T } | undefined;
-        let running = false;
-        let dirty = false;
         /** A source went down during the run: readers have the error, the next run decides. */
         let sourceDown = false;
         /** Given to `onError` when a source went down during a run: the next run fails with it too. */
         let sourceError: { error: unknown } | undefined;
         let arming = false;
         let disposed = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let failures = 0; // in a row, among those retried
 
         const publish = (next: State<T>) => {
           if (!disposed) setState(next);
@@ -160,19 +145,20 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             createRoot((dispose) => {
               release = dispose;
               createReaction({
-                effect: () => run(),
+                effect: () => runner.request(),
                 // A read that now throws (its source is down) is a change too: the query runs, and
                 // its readers get the error with the last value.
                 error: (thrown) => {
                   if (thrown === keepDependencies || disposed) return;
                   const error = originalError(thrown);
-                  if (!running) return run();
-                  dirty = true;
+                  const { running } = runner;
+                  runner.request();
+                  if (!running) return;
                   if (onError && sourceError?.error !== error) {
                     sourceError = { error };
                     tell(onError, error);
                   }
-                  if (retries(error)) return; // readers keep the last value
+                  if (runner.retries(error)) return; // readers keep the last value
                   // Not after the run, which may take long, or never end.
                   sourceDown = true;
                   publish({ status: "error", error, value: last });
@@ -189,7 +175,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           const wake = () => {
             if (!waiting) return;
             waiting = false;
-            queueMicrotask(() => !disposed && !running && run());
+            queueMicrotask(() => !runner.running && runner.request());
           };
           let first = true;
           track(() => {
@@ -204,25 +190,22 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             throw notReady;
           });
         };
-        function run() {
-          clearTimeout(timer);
-          counters.runs++;
-          running = true;
+        /** Calls the query, tracking what it reads. */
+        const start = (): Promise<T> => {
           sourceDown = false;
           let result: Promise<T> | T | undefined;
           let thrown: { error: unknown } | undefined;
-          let notReady: NotReadyError | undefined;
           arming = true;
           try {
             // Solid re-runs this once when a read changes, before the reaction: only the arming
             // call runs the query.
             track(() => {
               if (!arming) {
-                if (!running) return;
+                if (!runner.running) return;
                 // A pass that throws keeps its dependencies, one that returns releases them: what
                 // the query reads stays observed until the next run, which would otherwise
                 // stop and start the source again (and re-run for that, in a loop).
-                dirty = true;
+                runner.request();
                 throw keepDependencies;
               }
               try {
@@ -234,53 +217,39 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           } finally {
             arming = false;
           }
-          const settled = thrown
+          return thrown
             ? Promise.reject(thrown.error)
             : Promise.resolve(result as Promise<T> | T);
-          void settled
-            .then(
-              (value) => {
-                failures = 0;
-                if (!dirty) sourceError = undefined;
-                // Same content (a write that changes nothing here): the previous value keeps its
-                // reference, so no reader sees a change. Compared once, for all of them.
-                if (last && sameResult(last.current, value)) value = last.current as Awaited<T>;
-                last = { current: value };
-                if (!sourceDown) publish({ status: "ready", value });
-              },
-              (thrown: unknown) => {
-                if (thrown instanceof NotReadyError) return void (notReady = thrown);
-                const error = originalError(thrown);
-                counters.errors++;
-                if (sourceError?.error === error) sourceError = undefined; // told when it happened
-                else if (onError) tell(onError, error);
-                failures = retries(error) ? failures + 1 : 0;
-                if (!sourceDown && (failures === 0 || failures >= attempts))
-                  publish({ status: "error", error, value: last });
-              },
-            )
-            .finally(() => {
-              running = false;
-              if (disposed) return;
-              if (dirty) {
-                dirty = false;
-                run();
-              } else if (notReady) wait(notReady);
-              else if (failures > 0) {
-                // ±25%: the queries that failed together do not all run at the same instant.
-                const delay = Math.min(maxDelay, minDelay * 2 ** (failures - 1));
-                timer = setTimeout(() => {
-                  counters.retries++;
-                  run();
-                }, delay * (0.75 + Math.random() * 0.5));
-              }
-            });
-        }
+        };
+        const runner = createRunner<T>({
+          start,
+          retry,
+          onError,
+          counters,
+          succeeded: (value) => {
+            if (!runner.dirty) sourceError = undefined;
+            // Same content (a write that changes nothing here): the previous value keeps its
+            // reference, so no reader sees a change. Compared once, for all of them.
+            if (last && sameResult(last.current, value)) value = last.current;
+            last = { current: value };
+            if (!sourceDown) publish({ status: "ready", value });
+          },
+          postponed: (thrown) => (thrown instanceof NotReadyError ? () => wait(thrown) : undefined),
+          silent: (error) => {
+            if (sourceError?.error !== error) return false;
+            sourceError = undefined; // told when it happened
+            return true;
+          },
+          failed: (error, failures) => {
+            if (!sourceDown && (failures === 0 || failures >= attempts))
+              publish({ status: "error", error, value: last });
+          },
+        });
         counters.queries++;
         onCleanup(() => {
           counters.queries--;
           disposed = true;
-          clearTimeout(timer);
+          runner.stop();
           members.delete(key);
         });
 
@@ -308,7 +277,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           { lazy: true },
         );
         let idle = false;
-        run();
+        runner.request();
         return {
           read: () => {
             idle = false;
