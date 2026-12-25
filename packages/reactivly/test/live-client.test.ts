@@ -10,7 +10,9 @@ import {
 type Row = { id: number; name: string };
 const ready = <T>(value: T, refreshing = false): LiveState<T> => ({ status: "ready", value, refreshing });
 const failed = (message: string, value?: unknown) =>
-  value === undefined ? { status: "error", error: { message } } : { status: "error", error: { message }, value };
+  value === undefined
+    ? { status: "error", error: { message, lost: true } }
+    : { status: "error", error: { message, lost: true }, value, stale: true };
 
 /** A transport driven by hand: every subscription started, on which connection. */
 function setup<T = number>(options: Partial<LiveClientOptions<number>> = {}) {
@@ -93,7 +95,7 @@ describe("createLiveClient", () => {
     last().on.onData({ status: "error", error: { message: "down" } });
     last().on.onData(ready([{ id: 1, name: "a" }]));
     const rows = [{ id: 1, name: "a" }];
-    expect(states).toEqual([{ status: "loading" }, ready(rows), failed("down", rows), ready(rows)]);
+    expect(states).toEqual([{ status: "loading" }, ready(rows), { status: "error", error: { message: "down" }, value: rows }, ready(rows)]);
     expect((states[3] as { value: Row[] }).value).toBe((states[1] as { value: Row[] }).value);
   });
 
@@ -146,7 +148,8 @@ describe("createLiveClient", () => {
     expect(subs).toHaveLength(2);
     last().on.onData({ status: "loading" }); // what is shown stays while it loads again
     last().on.onData(ready(1));
-    expect(states).toEqual([ready(1)]);
+    // Meanwhile, nothing says the value is still the right one.
+    expect(states).toEqual([ready(1), { ...ready(1), stale: true }, ready(1)]);
     last().on.onComplete();
     vi.advanceTimersByTime(2000);
     last().on.onComplete(); // nothing received this time
@@ -381,6 +384,93 @@ describe("createLiveClient", () => {
     return Promise.resolve().then(() => {
       expect(unsubscribed).toBe(2);
       expect(connections.opened).toBe(1);
+    });
+  });
+
+  describe("stale: a cut that the transport repairs by itself", () => {
+    const cut = (error: unknown = new Error("closed")) => ({ state: "connecting", error });
+    const stale = <T>(value: T) => ({ ...ready(value), stale: true });
+
+    it("marks the last value once, until the next one, even identical", () => {
+      const { subs, last, follow } = setup<Row[]>();
+      const { states } = follow();
+      const { on } = last();
+      on.onConnectionStateChange(cut(null)); // the first connection
+      on.onConnectionStateChange({ state: "pending", error: null });
+      on.onData(ready([{ id: 1, name: "a" }]));
+      for (let i = 0; i < 3; i++) on.onConnectionStateChange(cut());
+      on.onConnectionStateChange({ state: "pending", error: null });
+      on.onData({ status: "loading" });
+      const rows = [{ id: 1, name: "a" }];
+      expect(states).toEqual([ready(rows), stale(rows)]);
+      on.onData(ready([{ id: 1, name: "a" }]));
+      expect(states.slice(2)).toEqual([ready(rows)]);
+      expect("stale" in states[2]!).toBe(false);
+      const values = states.map((s) => (s as { value: Row[] }).value);
+      expect(values.every((v) => v === values[0])).toBe(true);
+      expect(subs).toHaveLength(1);
+    });
+
+    it("before the first value: still loading", () => {
+      const { last, follow } = setup();
+      const { states } = follow();
+      last().on.onData({ status: "loading" });
+      last().on.onConnectionStateChange(cut());
+      expect(states).toEqual([{ status: "loading" }]);
+    });
+
+    it("an error read after the cut keeps the old value, stale; its own value is not", () => {
+      const { last, follow } = setup();
+      const { states } = follow();
+      last().on.onData(ready(1));
+      last().on.onConnectionStateChange(cut());
+      const error = { status: "error" as const, error: { message: "down" } };
+      last().on.onData(error);
+      expect(states.at(-1)).toEqual({ ...error, value: 1, stale: true });
+      last().on.onData({ ...error, value: 1 });
+      expect(states.at(-1)).toEqual({ ...error, value: 1 });
+      last().on.onConnectionStateChange(cut());
+      expect(states.at(-1)).toEqual({ ...error, value: 1, stale: true });
+    });
+
+    it("never applies a patch to the value from before the cut", () => {
+      const { subs, last, follow } = setup<Row[]>();
+      const { states } = follow();
+      last().on.onData(ready([{ id: 1, name: "a" }]));
+      last().on.onConnectionStateChange(cut());
+      last().on.onData({ status: "patch", patch: { key: "id", removed: [1] }, refreshing: false } as LiveUpdate<Row[]>);
+      expect(states.at(-1)).toMatchObject({ status: "error", value: [{ id: 1, name: "a" }], stale: true });
+      vi.advanceTimersByTime(1000);
+      expect(subs).toHaveLength(2); // for a whole value
+    });
+
+    it("a refusal after the cut starts again with the first delay", () => {
+      const { subs, last, follow } = setup({ retry: { minDelay: 100 } });
+      follow();
+      for (let i = 0; i < 4; i++) {
+        last().on.onError(new Error("down"));
+        vi.advanceTimersByTime(100 * 2 ** i);
+      }
+      last().on.onData(ready(1));
+      vi.advanceTimersByTime(10_000);
+      last().on.onConnectionStateChange(cut());
+      last().on.onError(new Error("expired"));
+      vi.advanceTimersByTime(100);
+      expect(subs).toHaveLength(6);
+    });
+
+    it("a stopped or restarted subscription says nothing more", () => {
+      const { client, subs, last, follow } = setup();
+      const { states, stop } = follow();
+      last().on.onData(ready(1));
+      client.restart();
+      subs[0]!.on.onConnectionStateChange(cut());
+      last().on.onConnectionStateChange(cut());
+      expect(states).toEqual([ready(1), { status: "loading" }]);
+      last().on.onData(ready(2));
+      stop();
+      last().on.onConnectionStateChange(cut());
+      expect(states.at(-1)).toEqual(ready(2));
     });
   });
 

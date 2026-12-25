@@ -1,7 +1,32 @@
 // Follows live subscriptions over any transport: one connection for the page, updates applied in
 // order, subscriptions started again when they end.
-import type { LiveState, LiveUpdate } from "../core/protocol.js";
+import type { LiveError, LiveState, LiveUpdate } from "../core/protocol.js";
 import { applyLiveUpdate } from "./apply.js";
+
+/**
+ * A `LiveState` as a client gives it, with what only the client knows. Code that takes a `LiveState`
+ * takes it too.
+ */
+export type LiveClientState<T> =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      value: T;
+      refreshing: boolean;
+      /**
+       * The value was received before the subscription was interrupted, so it may be out of date. Gone
+       * with the first value received since, even the same one.
+       */
+      stale?: true;
+    }
+  | {
+      status: "error";
+      /** `lost`: the subscription itself failed. Otherwise, the error comes from what the procedure reads. */
+      error: LiveError & { lost?: true };
+      value?: T;
+      /** As above: `value` was received before the interruption. */
+      stale?: true;
+    };
 
 /** What a subscription reports to. Pass it as is to tRPC's `subscribe(input, on)`. */
 export interface LiveSubscriber<T> {
@@ -10,6 +35,11 @@ export interface LiveSubscriber<T> {
   readonly onData: (update: LiveUpdate<T>) => void;
   readonly onError: (error: unknown) => void;
   readonly onComplete: () => void;
+  /**
+   * For a transport that resumes subscriptions by itself, as tRPC: `connecting` when the connection is
+   * cut. Without it, a cut is not seen, and the value is not `stale`.
+   */
+  readonly onConnectionStateChange: (connection: { readonly state: string; readonly error?: unknown }) => void;
 }
 
 /** What starts a subscription returns: tRPC's `{ unsubscribe }`, or a stream (oRPC). */
@@ -43,16 +73,71 @@ export interface LiveClientOptions<C> {
   retry?: LiveClientRetry;
 }
 
+/** What any `live()` procedure sends, whole states or patches. */
+export type AnyLiveUpdate = LiveState<unknown> | { status: "patch" };
+
+/** The value a live procedure follows, from the type of what it sends. */
+export type LiveValue<U> = U extends { status: "ready"; value?: infer T } ? T : never;
+
+/**
+ * What starts a subscription to a `live()` procedure: `api.posts.subscribe` with tRPC, `api.posts`
+ * with oRPC.
+ */
+export type LiveProcedure<I = never> = (
+  input: I,
+  on: Omit<LiveSubscriber<never>, "onData"> & { readonly onData: (update: AnyLiveUpdate) => void }
+) => { unsubscribe(): void } | AsyncIterable<AnyLiveUpdate> | PromiseLike<AsyncIterable<AnyLiveUpdate>>;
+
+/** What a procedure sends: what its stream gives, or what `onData` gets where tRPC has no stream. */
+type Sent<P> = P extends (...args: never) => AsyncIterable<infer U> | PromiseLike<AsyncIterable<infer U>>
+  ? U
+  : P extends (input: never, on: infer On extends { onData?: unknown }) => unknown
+    ? NonNullable<On["onData"]> extends (update: infer U) => void
+      ? U
+      : never
+    : never;
+
+/** A live procedure and its input, on the connection of a client. For `useLive` and `createLiveStore`. */
+export interface LiveClientSource<T> {
+  /** Identifies the client, the procedure and its input: another key is another subscription. */
+  readonly queryKey: readonly unknown[];
+  /** `false` subscribes to nothing: the state stays `loading`. */
+  readonly enabled?: boolean;
+  /**
+   * As `follow` of the client. `onRestart` is called when it restarts: every value is to be forgotten.
+   * `onLost` when it is cut before its first value: one kept from a previous `follow` is stale.
+   */
+  readonly follow: (onState: (state: LiveClientState<T>) => void, onRestart: () => void, onLost: () => void) => () => void;
+  /** How many times the client restarted: a value kept from before belongs to another account. */
+  readonly restarts: () => number;
+}
+
 export interface LiveClient<C> {
   /**
    * Follows a live procedure until the returned function is called. `onState` gets whole states,
    * patches applied, and nothing when the content did not change. A subscription that fails gives
    * an `error` state with the last value, then a `ready` one when it is back, even with the same value.
+   * While it is interrupted, the value is `stale`.
    */
   follow<T>(
     start: (connection: C, on: LiveSubscriber<T>) => LiveSubscription<T>,
-    onState: (state: LiveState<T>) => void
+    onState: (state: LiveClientState<T>) => void
   ): () => void;
+  /**
+   * A procedure and its input, for `useLive` (React) or `createLiveStore`. `name` identifies the
+   * procedure in this client: the same name and input are the same subscription.
+   *
+   * ```tsx
+   * const messages = useLive(feed.source("messages", ({ api }) => api.messages.subscribe, roomId)); // tRPC
+   * const messages = useLive(feed.source("messages", ({ api }) => api.messages, roomId)); // oRPC
+   * ```
+   */
+  source<P extends LiveProcedure<undefined>>(name: string, procedure: (connection: C) => P): LiveClientSource<LiveValue<Sent<P>>>;
+  source<P extends LiveProcedure, I>(
+    name: string,
+    procedure: (connection: C) => P & LiveProcedure<I>,
+    input: I
+  ): LiveClientSource<LiveValue<Sent<P>>>;
   /**
    * Starts everything again on a new connection, e.g. when the account changes. The values are
    * forgotten (`loading`), and late answers to the previous subscriptions are ignored.
@@ -85,17 +170,30 @@ function same(a: unknown, b: unknown): boolean {
   }
 }
 
-/** The last value of a state, if it has one. */
-const valueOf = <T>(state: LiveState<T> | undefined): { value: T } | undefined =>
-  state && state.status !== "loading" && "value" in state ? { value: state.value as T } : undefined;
+/** The last value of a state, if it has one, and whether it is stale. */
+const valueOf = <T>(state: LiveClientState<T> | undefined): { value: T; stale?: true } | undefined =>
+  state && state.status !== "loading" && "value" in state
+    ? { value: state.value as T, ...(state.stale && { stale: true }) }
+    : undefined;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Calls the application. What it throws is its bug, not the subscription's: reported as an uncaught error. */
+function tell(callback: () => void) {
+  try {
+    callback();
+  } catch (error) {
+    setTimeout(() => {
+      throw error;
+    });
+  }
+}
 
 /** A followed subscription, as the connection sees it. */
 interface Follow {
   start(): void;
   halt(): void;
-  /** Halts, and forgets the last value. */
+  /** Halts, and forgets the last value: the client restarts. */
   reset(): void;
   /** The connection is gone: what to call for the subscription on now, if it is still the same. */
   losing(): () => void;
@@ -103,6 +201,8 @@ interface Follow {
 
 /** How a subscription ends: no longer wanted, by itself, or with its connection. */
 type End = "stopped" | "over" | "lost";
+
+let clients = 0;
 
 /**
  * Follows live procedures over one shared connection, whatever the transport.
@@ -121,6 +221,8 @@ type End = "stopped" | "over" | "lost";
 export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C> {
   const { idle = 5000, retry = {} } = options;
   const { minDelay = 1000, maxDelay = 30_000 } = retry;
+  const id = ++clients;
+  let restarts = 0;
   const follows = new Set<Follow>();
   let connection: { value: C } | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -156,136 +258,163 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
     return value;
   };
 
-  return {
-    follow<T>(
-      start: (connection: C, on: LiveSubscriber<T>) => LiveSubscription<T>,
-      onState: (state: LiveState<T>) => void
-    ) {
-      /** Changes when a subscription ends: what the previous ones still send is ignored. */
-      let turn = 0;
-      /** Defined while a subscription is on. */
-      let cancel: ((how: End) => void) | undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let delay = minDelay;
-      /** What `onState` got last. */
-      let shown: LiveState<T> | undefined;
-      /** What the current subscription sent: the base of its next patch. */
-      let received: LiveState<T> | undefined;
-      let startedAt = 0;
+  function follow<T>(
+    start: (connection: C, on: LiveSubscriber<T>) => LiveSubscription<T>,
+    onState: (state: LiveClientState<T>) => void,
+    onRestart?: () => void,
+    onLost?: () => void
+  ) {
+    /** Changes when a subscription ends: what the previous ones still send is ignored. */
+    let turn = 0;
+    /** Defined while a subscription is on. */
+    let cancel: ((how: End) => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = minDelay;
+    /** What `onState` got last. */
+    let shown: LiveClientState<T> | undefined;
+    /** What the current subscription sent since the last cut: the base of its next patch. */
+    let received: LiveState<T> | undefined;
+    /** It had sent a value before that cut. */
+    let resumed = false;
+    let startedAt = 0;
 
-      const show = (next: LiveState<T>) => {
-        const last = valueOf(shown);
-        const value = valueOf(next);
-        // Same content: the value keeps its reference, for UIs that compare it.
-        if (last && value && same(last.value, value.value)) next = { ...next, value: last.value } as LiveState<T>;
-        if (same(shown, next)) return;
-        shown = next;
-        try {
-          onState(next);
-        } catch (error) {
-          // A bug of the application, not of the subscription: reported as an uncaught error.
-          setTimeout(() => {
-            throw error;
-          });
-        }
+    const show = (next: LiveClientState<T>) => {
+      const last = valueOf(shown);
+      const value = valueOf(next);
+      // Same content: the value keeps its reference, for UIs that compare it.
+      if (last && value && same(last.value, value.value)) next = { ...next, value: last.value } as LiveClientState<T>;
+      if (same(shown, next)) return;
+      shown = next;
+      tell(() => onState(next));
+    };
+
+    const halt = (how: End = "stopped") => {
+      turn++;
+      clearTimeout(timer);
+      const stop = cancel;
+      cancel = undefined;
+      stop?.(how);
+    };
+
+    /** Until the next value, what is shown may be out of date. */
+    const interrupted = () => {
+      resumed ||= valueOf(received) !== undefined;
+      received = undefined;
+      if (shown && shown.status !== "loading" && "value" in shown) show({ ...shown, stale: true });
+      else if (onLost) tell(onLost);
+    };
+
+    const ended = (error: unknown, failed: boolean, how: End = "over") => {
+      const worked = resumed || valueOf(received) !== undefined;
+      const mine = turn + 1;
+      halt(how);
+      if (mine !== turn) return; // stopped or restarted by what `halt` called
+      const last = valueOf(shown);
+      if (failed || !worked)
+        show({ status: "error", error: { message: messageOf(error), lost: true }, ...(last && { ...last, stale: true }) });
+      else interrupted();
+      if (mine !== turn) return; // or by `onState`
+      if (failed && retry.when && !retry.when(error)) return;
+      if (mine !== turn) return; // or by `when`
+      // Not after a first value alone: a server failing right after it would be called in a loop.
+      if (worked && Date.now() - startedAt > delay) delay = minDelay;
+      timer = setTimeout(begin, delay * (0.75 + Math.random() * 0.5));
+      delay = Math.min(maxDelay, delay * 2);
+    };
+
+    const receive = (update: LiveUpdate<T>) => {
+      try {
+        received = applyLiveUpdate(received, update);
+      } catch (error) {
+        return ended(error, true, "stopped"); // a patch that does not apply: start again from a whole value
+      }
+      if (received.status === "error") show("value" in received ? received : { ...valueOf(shown), ...received });
+      // A subscription started again loads: what is shown stays until its first value.
+      else if (received.status === "ready" || !shown) show(received);
+    };
+
+    const begin = () => {
+      halt();
+      const mine = turn;
+      const ctrl = new AbortController();
+      let subscription: LiveSubscription<T> | undefined;
+      let over = false;
+      cancel = (how) => {
+        if (how === "stopped") ctrl.abort();
+        // Most streams end with their connection, a moment later: the others are aborted. Nothing
+        // is left to abort in one that is over, and oRPC would throw on its closed socket.
+        if (how === "lost") setTimeout(() => !over && ctrl.abort());
+        if (subscription && "unsubscribe" in subscription) subscription.unsubscribe();
       };
-
-      const halt = (how: End = "stopped") => {
-        turn++;
-        clearTimeout(timer);
-        const stop = cancel;
-        cancel = undefined;
-        stop?.(how);
+      received = undefined;
+      resumed = false;
+      startedAt = Date.now();
+      const on: LiveSubscriber<T> = {
+        signal: ctrl.signal,
+        onData: (update) => void (mine === turn && receive(update)),
+        onError: (error) => {
+          over = true;
+          if (mine === turn) ended(error, true);
+        },
+        onComplete: () => {
+          over = true;
+          if (mine === turn) ended(new Error("The subscription ended without a value"), false);
+        },
+        onConnectionStateChange: ({ state, error }) => {
+          // Also `connecting` the first time, with no error and nothing shown.
+          if (mine === turn && state === "connecting" && (error || valueOf(shown))) interrupted();
+        },
       };
+      try {
+        subscription = start(connected(), on);
+      } catch (error) {
+        return on.onError(error);
+      }
+      if (!("unsubscribe" in subscription)) void drain(subscription, on);
+      else if (mine !== turn) subscription.unsubscribe(); // ended before `start` returned
+    };
 
-      const ended = (error: unknown, failed: boolean, how: End = "over") => {
-        const worked = valueOf(received) !== undefined;
-        const mine = turn + 1;
-        halt(how);
-        if (mine !== turn) return; // stopped or restarted by what `halt` called
-        if (failed || !worked) show({ status: "error", error: { message: messageOf(error) }, ...valueOf(shown) });
-        if (mine !== turn) return; // or by `onState`
-        if (failed && retry.when && !retry.when(error)) return;
-        if (mine !== turn) return; // or by `when`
-        // Not after a first value alone: a server failing right after it would be called in a loop.
-        if (worked && Date.now() - startedAt > delay) delay = minDelay;
-        timer = setTimeout(begin, delay * (0.75 + Math.random() * 0.5));
-        delay = Math.min(maxDelay, delay * 2);
-      };
-
-      const receive = (update: LiveUpdate<T>) => {
-        try {
-          received = applyLiveUpdate(received, update);
-        } catch (error) {
-          return ended(error, true, "stopped"); // a patch that does not apply: start again from a whole value
-        }
-        if (received.status === "error") show({ ...valueOf(shown), ...received });
-        // A subscription started again loads: what is shown stays until its first value.
-        else if (received.status === "ready" || !shown) show(received);
-      };
-
-      const begin = () => {
+    const entry: Follow = {
+      start: begin,
+      halt,
+      reset() {
         halt();
+        delay = minDelay;
+        if (!onRestart) return void (shown && show({ status: "loading" }));
+        shown = { status: "loading" };
+        tell(onRestart);
+      },
+      losing() {
+        // One waiting for its next attempt, or for `restart()`, loses nothing.
+        if (!cancel) return () => {};
         const mine = turn;
-        const ctrl = new AbortController();
-        let subscription: LiveSubscription<T> | undefined;
-        let over = false;
-        cancel = (how) => {
-          if (how === "stopped") ctrl.abort();
-          // Most streams end with their connection, a moment later: the others are aborted. Nothing
-          // is left to abort in one that is over, and oRPC would throw on its closed socket.
-          if (how === "lost") setTimeout(() => !over && ctrl.abort());
-          if (subscription && "unsubscribe" in subscription) subscription.unsubscribe();
-        };
-        received = undefined;
-        startedAt = Date.now();
-        const on: LiveSubscriber<T> = {
-          signal: ctrl.signal,
-          onData: (update) => void (mine === turn && receive(update)),
-          onError: (error) => {
-            over = true;
-            if (mine === turn) ended(error, true);
-          },
-          onComplete: () => {
-            over = true;
-            if (mine === turn) ended(new Error("The subscription ended without a value"), false);
-          },
-        };
-        try {
-          subscription = start(connected(), on);
-        } catch (error) {
-          return on.onError(error);
-        }
-        if (!("unsubscribe" in subscription)) void drain(subscription, on);
-        else if (mine !== turn) subscription.unsubscribe(); // ended before `start` returned
-      };
+        return () => void (mine === turn && ended(new Error("The connection was lost"), true, "lost"));
+      },
+    };
+    follows.add(entry);
+    begin();
+    return () => {
+      if (!follows.delete(entry)) return;
+      halt();
+      if (follows.size > 0) return;
+      idleTimer = setTimeout(disconnect, idle);
+      (idleTimer as { unref?: () => void }).unref?.(); // Node: an idle connection keeps nothing alive
+    };
+  }
 
-      const entry: Follow = {
-        start: begin,
-        halt,
-        reset() {
-          halt();
-          delay = minDelay;
-          if (shown) show({ status: "loading" });
-        },
-        losing() {
-          // One waiting for its next attempt, or for `restart()`, loses nothing.
-          if (!cancel) return () => {};
-          const mine = turn;
-          return () => void (mine === turn && ended(new Error("The connection was lost"), true, "lost"));
-        },
-      };
-      follows.add(entry);
-      begin();
-      return () => {
-        if (!follows.delete(entry)) return;
-        halt();
-        if (follows.size > 0) return;
-        idleTimer = setTimeout(disconnect, idle);
-        (idleTimer as { unref?: () => void }).unref?.(); // Node: an idle connection keeps nothing alive
+  return {
+    follow: (start, onState) => follow(start, onState),
+    source: (name: string, procedure: (connection: C) => LiveProcedure, input?: unknown) => {
+      type Start = (input: unknown, on: LiveSubscriber<never>) => LiveSubscription<never>;
+      return {
+        queryKey: input === undefined ? [id, name] : [id, name, input], // `null` is an input
+        follow: (onState: (state: LiveClientState<never>) => void, onRestart: () => void, onLost: () => void) =>
+          follow<never>((connection, on) => (procedure(connection) as unknown as Start)(input, on), onState, onRestart, onLost),
+        restarts: () => restarts,
       };
     },
     restart() {
+      restarts++;
       const all = [...follows];
       for (const follow of all) follow.halt();
       disconnect();

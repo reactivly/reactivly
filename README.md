@@ -189,7 +189,31 @@ feed.restart(); // the account changed
 
 tRPC resumes what a network cut interrupted, but not a subscription the server refused or ended:
 this does, on the same connection. When the server reads the token as the connection opens, as here,
-an expired one is only replaced by a new connection: call `feed.restart()`. In React: `useEffect(() => feed.follow(start, setState), [])`.
+an expired one is only replaced by a new connection: call `feed.restart()`.
+
+In React, `useLive` follows a procedure on that connection, with `feed.source(name, procedure, input)`:
+
+```tsx
+const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));                // tRPC: LiveState<Post[]>, inferred
+const messages = useLive(feed.source("messages", ({ api }) => api.messages.subscribe, roomId)); // with an input
+const posts = useLive(feed.source("posts", ({ api }) => api.posts));                          // oRPC
+```
+
+After `feed.restart()`, every component is `loading` until its new value: nothing of the previous account stays.
+
+During a cut, the last value stays, with `stale: true`: it may be out of date. The mark goes away with the first value
+received since, even the same one, and not as soon as the connection is open again:
+
+```tsx
+const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
+if (posts.status === "loading") return <Spinner />;
+return (
+  <>
+    {posts.stale && <p>Reconnecting…</p>}
+    {posts.value && <List posts={posts.value} />}
+  </>
+);
+```
 
 #### Large values: send patches
 
@@ -369,12 +393,20 @@ The client side of patches, for any runtime and transport, with no dependency (n
 
 The client:
 
-- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`): the compiler checks it against the procedure.
-- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same.
+- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`, or `LiveClientState<Post[]>` to read `stale` and `error.lost`): the compiler checks it against the procedure.
+- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same. `error.lost` is `true` when the subscription itself failed and starts again (unless `when` gave up), and is absent for an error of what the procedure reads.
+- `source(name, procedure, input?)`: a procedure for `useLive` or `createLiveStore`, on this connection. `procedure(connection)` returns the function to call, `api.posts.subscribe` with tRPC, `api.posts` with oRPC: the input and the value are inferred. `name` identifies the procedure in this client: give each its own.
 - `restart()`: a new connection for everything, e.g. for another account. Values are forgotten (`loading`), late answers to the previous subscriptions are ignored.
 - `close()`: stops everything.
 
-While tRPC reconnects by itself after a cut, the last state stays: use the `onClose` and `onOpen` of `createWSClient` to show it.
+`stale: true` is on a state, `ready` or `error`, whose value was received before the subscription was interrupted. Only the client sets it:
+
+- A cut that tRPC repairs by itself (WebSocket or SSE): the last state again, with `stale`. Told once, however many attempts it takes.
+- `lost()`, or a subscription that fails: the `error` state, with `stale` if it keeps a value. A subscription the server completes: the last state, with `stale`, until it has started again.
+- It goes away with the first value received since. An error read by the procedure that comes without a value keeps the old one, still `stale`.
+- Never before the first value (`loading`), nor after `restart()` (`loading` too).
+
+tRPC tells a cut through `on.onConnectionStateChange`: pass `on` whole, or `{ ...on, onData }`. Without it, everything else works, but such a cut is not shown. A network that goes silent without closing the socket is only seen with the `keepAlive` option of `createWSClient`.
 
 ```ts
 // oRPC, with a bare WebSocket
@@ -392,17 +424,17 @@ createLiveClient({
 
 One live subscription as a store, for a UI framework without a binding here: `get()` returns the `LiveState`,
 `subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
-subscribed to while there is a listener. `source` and `retry` are those of `useLive`.
+subscribed to while there is a listener. `source` and `retry` are those of `useLive`. With the source of a client, `restart()` also forgets the value kept while nobody listened.
 
 ### `useLive(source, options?)` — `@reactivly/core/react`
 
-The `LiveState` of a `live()` procedure, patches applied. Needs `react` 18 or 19.
+The `LiveState` of a `live()` procedure, patches applied, with [`stale: true`](#createliveclientoptions--reactivlycoreclient) while it is interrupted. Needs `react` 18 or 19.
 
-- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called.
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
 - `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
 - `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
-- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`. Meanwhile, the state is an `error` with the last value.
+- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is an `error` with the last value.
 - Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
 
