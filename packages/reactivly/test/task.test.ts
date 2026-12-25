@@ -319,6 +319,21 @@ describe("createLiveTask", () => {
       expect(t.runs).toHaveLength(2);
     });
 
+    it("down with `undefined` as its error: told too", async () => {
+      const [n, setN] = createSignal(0);
+      const t = setup(() => {
+        if (n() !== 1) throw undefined;
+      });
+      await settle();
+      expect(t.errors).toEqual([undefined]);
+      setN(1);
+      await settle();
+      setN(2);
+      await settle();
+      expect(t.errors).toEqual([undefined, undefined]);
+      expect(t.runs).toHaveLength(1);
+    });
+
     it("down during a run that fails: nothing until it is back", async () => {
       const source = createTestSource();
       const t = setup(source.channel("jobs"), { retry: { minDelay: 5 } });
@@ -413,6 +428,34 @@ describe("createLiveTask", () => {
       await late.task.stop();
       await settle(10);
       expect([early.runs.length, late.runs.length]).toEqual([0, 1]);
+    });
+
+    it("called by the action, at once or when it is aborted", async () => {
+      const before = liveStats().tasks;
+      const [n] = createSignal(1);
+      const seen: string[] = [];
+      let end = () => {};
+      const self: LiveTask = createLiveTask(n, async (_, { signal }) => {
+        void self.stop().then(() => seen.push("stopped"));
+        seen.push(`aborted: ${signal.aborted}`);
+        await new Promise<void>((resolve) => (end = resolve));
+        seen.push("over");
+      });
+      await settle();
+      void self.stop().then(() => seen.push("stopped"));
+      await settle();
+      expect(seen).toEqual(["aborted: true"]);
+      end();
+      await settle();
+      expect(seen).toEqual(["aborted: true", "over", "stopped", "stopped"]);
+
+      const t = setup(n);
+      await settle();
+      let again: Promise<void> | undefined;
+      t.last().signal.addEventListener("abort", () => (again = t.task.stop()));
+      const stopped = t.task.stop();
+      expect(again).toBe(stopped);
+      expect(liveStats().tasks).toBe(before);
     });
 
     it("with the root it is created in", async () => {

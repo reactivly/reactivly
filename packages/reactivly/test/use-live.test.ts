@@ -278,6 +278,17 @@ describe("with the source of a client", () => {
     expect(s.open()).toEqual([]);
   });
 
+  it("takes a bigint as its input, which is not the number nor the string", () => {
+    const inputs: unknown[] = [];
+    const client = createLiveClient({
+      connect: () => (input: unknown) => (inputs.push(input), { unsubscribe: () => {} }),
+    });
+    const source = (input: unknown) => client.source("byId", (call) => call, input) as LiveClientSource<string>;
+    const { render } = mountSource(source(1n));
+    for (const input of [1n, 1, "1", { id: 1n }]) render(source(input));
+    expect(inputs).toEqual([1n, 1, "1", { id: 1n }]);
+  });
+
   it("the same name in another client is another subscription", () => {
     const s = setup();
     const other = setup();
@@ -411,6 +422,18 @@ describe("createLiveStore", () => {
     expect(calls).toEqual([{ ...ready(1), stale: true }]);
     p.last().on.onData(ready(1));
     expect(calls.slice(1)).toEqual([ready(1)]);
+  });
+
+  it("so is the value that came with an error", () => {
+    const p = procedure<number>();
+    const store = createLiveStore(p.source(), { initial: ready(0) });
+    const stop = store.subscribe(() => {});
+    const failed: LiveState<number> = { status: "error", error: { message: "down" }, value: 1 };
+    p.last().on.onData(failed);
+    stop();
+    store.subscribe(() => {});
+    p.last().on.onConnectionStateChange({ state: "connecting", error: new Error("closed") });
+    expect(store.get()).toEqual({ ...failed, stale: true });
   });
 
   it("an initial value is never stale", () => {

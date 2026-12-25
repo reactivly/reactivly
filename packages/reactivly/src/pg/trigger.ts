@@ -63,7 +63,8 @@ export function valueReaders(table: TableRef, column: ColumnRef, value: ColumnVa
   if (text.includes("\0")) throw new TypeError(`Invalid value of ${name}: it holds a null character`);
   const length = (s: string) => [...s].length; // in characters, as PostgreSQL counts
   const hash =
-    length(text) > MAX_VALUE || (typeof value === "number" && text.includes("e"))
+    // The null of a JSON column looks like no value in the row: its readers run at each write too.
+    length(text) > MAX_VALUE || text === "null" || (typeof value === "number" && text.includes("e"))
       ? LONG
       : md5(`${length(name)}:${name}${text}`).slice(0, HASH);
   return valueName(channelFor(table), hash);
@@ -152,19 +153,34 @@ BEGIN
   END LOOP;
 END;
 `;
-  const trigger = (operation: string, referencing = "") => {
-    const name = quoteIdent(fit(`${base}_${operation.toLowerCase()}`));
-    return `DROP TRIGGER IF EXISTS ${name} ON ${on};
-CREATE TRIGGER ${name} AFTER ${operation} ON ${on}
-${referencing}FOR EACH STATEMENT EXECUTE FUNCTION ${fn}();`;
+  const trigger = (operation: string) => quoteIdent(fit(`${base}_${operation.toLowerCase()}`));
+  const drop = (operation: string) => `DROP TRIGGER IF EXISTS ${trigger(operation)} ON ${on};`;
+  const create = (operation: string, referencing = "") => [
+    `CREATE TRIGGER ${trigger(operation)} AFTER ${operation} ON ${on} `,
+    referencing,
+    `FOR EACH STATEMENT EXECUTE FUNCTION ${fn}()`,
+  ];
+  // PostgreSQL refuses REFERENCING on a foreign table: its trigger cannot read the rows, and tells
+  // every reader.
+  const execute = (operation: string, referencing: string) => {
+    const [before, rows, after] = create(operation, referencing).map(quoteLiteral);
+    return `  EXECUTE ${before} || CASE WHEN is_foreign THEN '' ELSE ${rows} END || ${after};`;
   };
+  const triggers = `
+DECLARE
+  is_foreign boolean := (SELECT relkind = 'f' FROM pg_catalog.pg_class WHERE oid = ${quoteLiteral(on)}::regclass);
+BEGIN
+${execute("INSERT", `REFERENCING NEW TABLE AS ${NEW} `)}
+${execute("UPDATE", `REFERENCING OLD TABLE AS ${OLD} NEW TABLE AS ${NEW} `)}
+${execute("DELETE", `REFERENCING OLD TABLE AS ${OLD} `)}
+END;
+`;
   return `DO ${dollar(previous)};
 DROP TRIGGER IF EXISTS ${quoteIdent(`${tableName(table)}_changes_trigger`)} ON ${on};
 CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
-${trigger("INSERT", `REFERENCING NEW TABLE AS ${NEW} `)}
-${trigger("UPDATE", `REFERENCING OLD TABLE AS ${OLD} NEW TABLE AS ${NEW} `)}
-${trigger("DELETE", `REFERENCING OLD TABLE AS ${OLD} `)}
-${trigger("TRUNCATE")}`;
+${["INSERT", "UPDATE", "DELETE", "TRUNCATE"].map(drop).join("\n")}
+DO ${dollar(triggers)};
+${create("TRUNCATE").join("")};`;
 }
 
 /** `text`, dollar-quoted. */

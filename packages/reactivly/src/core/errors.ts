@@ -31,7 +31,8 @@ export function tell(onError: (error: unknown) => unknown, error: unknown): void
 
 /**
  * The default `formatError`. The message of an error can hold what a client must not see (SQL, a
- * host, a path): it goes to the console of the server instead, once for all the subscribers.
+ * host, a path): it goes to the console of the server instead, once for all the subscribers. Except
+ * for a thrown string or number: nothing tells one failure from the next, so each subscriber writes it.
  */
 export function hideError(error: unknown): LiveError {
   if (!isObject(error) || !told.has(error)) {

@@ -59,6 +59,13 @@ describe("an error nobody handles", () => {
 });
 
 describe("onError", () => {
+  it("gets `undefined` when it is what was thrown", async () => {
+    const errors: unknown[] = [];
+    follow(createLiveQuery(() => Promise.reject(undefined), { onError: (error) => errors.push(error) }), { formatError: () => ({ message: "" }) });
+    await settle(5);
+    expect(errors).toEqual([undefined]);
+  });
+
   it("gets each failed run once, whatever the number of readers, and nothing goes to the console", async () => {
     const [n, setN] = createSignal(1);
     const errors: string[] = [];

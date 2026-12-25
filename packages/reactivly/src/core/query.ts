@@ -154,7 +154,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                   const { running } = runner;
                   runner.request();
                   if (!running) return;
-                  if (onError && sourceError?.error !== error) {
+                  if (onError && (!sourceError || sourceError.error !== error)) {
                     sourceError = { error };
                     tell(onError, error);
                   }
@@ -236,7 +236,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
           },
           postponed: (thrown) => (thrown instanceof NotReadyError ? () => wait(thrown) : undefined),
           silent: (error) => {
-            if (sourceError?.error !== error) return false;
+            if (!sourceError || sourceError.error !== error) return false;
             sourceError = undefined; // told when it happened
             return true;
           },

@@ -9,6 +9,7 @@ let server: Awaited<ReturnType<typeof startPostgres>>;
 let listener: PgListener;
 let task: LiveTask;
 let runs = 0;
+let ended = 0;
 const sent: string[] = [];
 const errors: unknown[] = [];
 const query = (sql: string, values?: unknown[]) => server.db.query(sql, values);
@@ -28,6 +29,7 @@ beforeAll(async () => {
         sent.push(body);
         await query("UPDATE outbox SET sent_at = now() WHERE id = $1", [id]);
       }
+      ended++;
     },
     { retry: true, onError: (error) => errors.push(error) }
   );
@@ -38,9 +40,10 @@ afterAll(async () => {
   await server?.stop();
 }, 30_000);
 
-/** No run for a while. */
+/** Every run is over, and none starts for a while. */
 const quiet = async () => {
   for (let before = -1; before !== runs; ) {
+    await until(() => ended > 0 && ended === runs, "the end of the runs");
     before = runs;
     await settle(100);
   }

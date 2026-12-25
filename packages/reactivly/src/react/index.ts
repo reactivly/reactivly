@@ -31,12 +31,17 @@ export interface UseLiveOptions {
 
 const loading = { status: "loading" } as const;
 
-/** The same text for the same content, whatever the order of the properties (as TanStack Query). */
+/**
+ * The same text for the same content, whatever the order of the properties (as TanStack Query, which
+ * refuses a bigint).
+ */
 const hashKey = (key: readonly unknown[]) =>
   JSON.stringify(key, (_, value: unknown) =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : value
+    typeof value === "bigint"
+      ? { "reactivly:bigint": String(value) } // neither the number nor the string
+      : value !== null && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : value
   );
 
 /**

@@ -280,6 +280,33 @@ describe("listener.table(table, { by, value })", () => {
     await Promise.all(readers.map((r) => r.stop()));
   });
 
+  it("the null of a JSON column", async () => {
+    await query("CREATE TABLE settings (payload jsonb)");
+    await query(notifyTriggerSql("settings"));
+    const nulls = await reader("payload", "null", "settings");
+    const other = await reader("payload", "1", "settings");
+    await query("INSERT INTO settings VALUES ('null')");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await query("UPDATE settings SET payload = '2'");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await query("INSERT INTO settings VALUES ('null')");
+    await counts(nulls, other);
+    await query("DELETE FROM settings WHERE payload = 'null'");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await Promise.all([nulls.stop(), other.stop()]);
+  });
+
+  it("can be created on a foreign table, whose rows a trigger cannot read", async () => {
+    await query("CREATE FOREIGN DATA WRAPPER nothing");
+    await query("CREATE SERVER elsewhere FOREIGN DATA WRAPPER nothing");
+    await query("CREATE FOREIGN TABLE remote (id int) SERVER elsewhere");
+    for (let i = 0; i < 2; i++) await query(notifyTriggerSql("remote"));
+    const { rows } = await query("SELECT tgname FROM pg_trigger WHERE tgrelid = 'remote'::regclass ORDER BY 1");
+    expect(rows.map((r) => (r as { tgname: string }).tgname)).toEqual(
+      ["delete", "insert", "truncate", "update"].map((operation) => `remote_changes_${operation}`)
+    );
+  });
+
   it("refuses values and columns it cannot follow", () => {
     expect(() => listener.table(messages, { by: "owner_id", value: undefined as never })).toThrow(TypeError);
     expect(() => listener.table(messages, { by: "owner_id", value: "a\0b" })).toThrow(/null character/);

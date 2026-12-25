@@ -82,7 +82,7 @@ export function createLiveStore<T>(
     // An error keeps the last value, also one received before the last stop. Not the initial one.
     if (next.status === "error" && !("value" in next) && received && state.status !== "loading" && "value" in state)
       next = { ...next, value: state.value, stale: true };
-    if (next.status === "ready") received = true;
+    if (next.status === "ready" || "value" in next) received = true; // an error can come with a value
     set(next);
   };
   const onRestart = () => {

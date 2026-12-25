@@ -82,6 +82,9 @@ export function createLiveTask<T>(
     const ctrl = new AbortController();
     const { signal } = ctrl;
     const { value } = latest!;
+    // Known before the action runs: it can call `stop()` at once.
+    let end!: () => void;
+    current = { ctrl, done: new Promise((resolve) => (end = resolve)) };
     const done = (async () => {
       try {
         await action(value, { signal });
@@ -93,8 +96,7 @@ export function createLiveTask<T>(
         tell(onError, originalError(error));
       }
     })();
-    const settled = done.catch(() => {});
-    current = { ctrl, done: settled };
+    done.then(end, end);
     return done;
   };
   const runner = createRunner<void>({ start, retry, onError, counters: taskCounters });
@@ -117,7 +119,7 @@ export function createLiveTask<T>(
     runner.pause();
     if (thrown instanceof NotReadyError) return;
     const error = originalError(thrown);
-    if (failure?.error !== error) tell(onError, error); // seen by the read, and by the effect
+    if (!failure || failure.error !== error) tell(onError, error); // seen by the read, and by the effect
     failure = { error };
   };
   const follow = () => {
@@ -143,14 +145,15 @@ export function createLiveTask<T>(
   );
   taskCounters.tasks++;
 
-  const stop = () =>
-    (stopping ??= (() => {
-      taskCounters.tasks--;
-      runner.stop();
-      dispose();
-      current?.ctrl.abort();
-      return current?.done ?? Promise.resolve();
-    })());
+  const stop = () => {
+    if (stopping) return stopping;
+    stopping = current?.done ?? Promise.resolve(); // first: aborting can call `stop()` again
+    taskCounters.tasks--;
+    runner.stop();
+    dispose();
+    current?.ctrl.abort();
+    return stopping;
+  };
   if (getOwner()) onCleanup(() => void stop());
   return { stop };
 }
