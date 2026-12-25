@@ -622,8 +622,8 @@ const inbox = createLiveQuery(async (user: string) => {
 
 - **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. With a column name that does not exist, the query is not re-run.
 - An update that changes the column re-runs the readers of the old value and of the new one. `TRUNCATE` re-runs those of every value. A row whose column is `NULL` re-runs nobody.
-- A statement that writes more than 100 rows, or too many values for a notification (8,000 bytes), re-runs every reader of the table. So does a reader of a value longer than 200 characters, at each write. When in doubt, a query runs once too often, never too rarely.
-- `value` is compared as text with what PostgreSQL writes: a `uuid` in lower case, `"1.50"` for a `numeric(10, 2)`. Do not follow a `timestamptz`: its text depends on the time zone of the connection that writes.
+- A statement that writes more than 100 rows, or too many values for a notification (8,000 bytes), re-runs every reader of the table. So does a reader of a value longer than 200 characters, or of an array, a composite or JSON (a value starting with `{`, `[`, `(` or `"`), at each write. When in doubt, a query runs once too often, never too rarely.
+- `value` is compared as text with what PostgreSQL writes: a `uuid` in lower case, `"1.50"` for a `numeric(10, 2)`, `"10.0.0.1"` without `/32` for an `inet`. Do not follow a `timestamptz`: its text depends on the time zone of the connection that writes.
 - Every server receives a notification for each write to the tables it reads, and sorts them in memory.
 - The trigger costs about 0.1 ms per statement writing one row, 1 ms for 50 rows, and next to nothing beyond 100 rows (measured on a table of 8 columns).
 - The notification holds a short hash of each value, not the value. PostgreSQL has no permission on channels: any role connected to the database can listen, and check whether a value it guesses was written.

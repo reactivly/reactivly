@@ -183,6 +183,20 @@ describe("listener.table(table, { by, value })", () => {
     await Promise.all(readers.map((r) => r.stop()));
   });
 
+  it("re-runs at each write the readers of an array, a composite or JSON, written in several ways", async () => {
+    await query("CREATE TYPE pair AS (a int, b text)");
+    await query("CREATE TABLE nested (ids int[], pair pair, doc json, plain text)");
+    await query(notifyTriggerSql("nested"));
+    const values = [["ids", "{1,2}"], ["pair", "(1,x)"], ["doc", '{"a":1}'], ["doc", ' {"a": 1}'], ["doc", "[1]"], ["doc", '"x"']] as const;
+    const readers = await Promise.all(values.map(([column, value]) => reader(column, value, "nested")));
+    const plain = await reader("plain", "a", "nested");
+    for (const [column, value] of values) {
+      await query(`INSERT INTO nested (${column}) VALUES ($1)`, [value]);
+      expect([value, ...(await counts(...readers, plain))]).toEqual([value, ...values.map(() => 1), 0]);
+    }
+    await Promise.all([...readers, plain].map((r) => r.stop()));
+  });
+
   it("follows a column renamed or added later, without another migration", async () => {
     await query("CREATE TABLE moving (room int)");
     await query(notifyTriggerSql("moving"));

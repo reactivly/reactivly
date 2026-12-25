@@ -64,7 +64,8 @@ export function valueReaders(table: TableRef, column: ColumnRef, value: ColumnVa
   const length = (s: string) => [...s].length; // in characters, as PostgreSQL counts
   const hash =
     // The null of a JSON column looks like no value in the row: its readers run at each write too.
-    length(text) > MAX_VALUE || text === "null" || (typeof value === "number" && text.includes("e"))
+    // So do those of an array, a composite or JSON: `to_jsonb` does not write them as a query does.
+    length(text) > MAX_VALUE || text === "null" || /^\s*[{[("]/.test(String(value)) || (typeof value === "number" && text.includes("e"))
       ? LONG
       : md5(`${length(name)}:${name}${text}`).slice(0, HASH);
   return valueName(channelFor(table), hash);
