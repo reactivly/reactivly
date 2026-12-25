@@ -3,7 +3,8 @@ import pg from "pg";
 import { describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { pgTable, serial, text } from "drizzle-orm/pg-core";
-import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
+import { createLiveQuery, type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { channelFor, createPgListener, notifyTriggerSql, type ListenClient } from "../src/pg/index.js";
 import { settle, tick, until } from "./helpers/time.js";
 
