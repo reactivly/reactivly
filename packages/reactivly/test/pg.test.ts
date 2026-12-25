@@ -135,7 +135,7 @@ describe("createPgListener", () => {
 
   it("LISTENs once for all the values of a table, until the last one leaves", async () => {
     const client = new FakeClient();
-    const listener = createPgListener({ client: () => client });
+    const listener = createPgListener({ client: () => client, batch: 0 });
     const hash = (text: string) => createHash("md5").update(text).digest("hex").slice(0, 8);
     const runs = [0, 0, 0];
     const one = observeChannel(createLiveQuery(async () => (listener.table(items, { by: "name", value: "a" })(), ++runs[0]!)));
