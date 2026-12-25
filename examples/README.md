@@ -41,7 +41,7 @@ Each command builds `@reactivly/core`, then starts the database, the server and 
 The counter, the file and the posts table are shared by every client; the user and the min-length filter
 belong to the session. Edit `examples/shared/data.txt` to see it pushed.
 
-The posts are served with `live(…, { key: "id" })`: the list is sent whole once, then as patches. Both
+The posts are served with `live(…, { patch: "id" })`: the list is sent whole once, then as patches. Both
 pages follow every procedure with `useLive` (`@reactivly/core/react`), which applies them.
 
 ## End-to-end checks

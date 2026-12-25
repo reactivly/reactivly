@@ -425,6 +425,8 @@ A query shared by every reader, declared **at module level** and read like a sig
 - **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
 - A query runs while someone reads it, and is released after its last reader leaves.
 - It can read a file (`watchFile`), an async memo or another live query: it waits for their first value. An `async` function is then called twice, the first time up to that read.
+- A run with the same content as the previous one changes nothing for the readers: they keep the previous objects.
+- **Do not change a result in place**: all its readers share it, and the next run is compared with it. If you change a row in the result, then return new objects with that same change, the run looks like it changed nothing and clients keep the old row. Change the source, or a copy.
 - When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.

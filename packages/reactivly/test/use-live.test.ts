@@ -225,4 +225,50 @@ describe("createLiveStore", () => {
     p.last().on.onError(new Error("lost"));
     expect(store.get()).toEqual({ status: "error", error: { message: "lost" }, value: 1 });
   });
+
+  describe("a source that gives its first state at once", () => {
+    function immediate() {
+      const p = procedure<number>();
+      const source = p.source();
+      const subscribe: typeof source.subscribe = (on) => {
+        const subscription = source.subscribe(on);
+        on.onData(ready(1));
+        return subscription;
+      };
+      return { ...p, store: createLiveStore({ ...source, subscribe }) };
+    }
+
+    it("a listener added meanwhile shares the subscription", () => {
+      const p = immediate();
+      let inner: (() => void) | undefined;
+      let added = false;
+      const outer = p.store.subscribe(() => {
+        if (added) return;
+        added = true;
+        inner = p.store.subscribe(() => {});
+      });
+      expect(p.subs).toHaveLength(1);
+      outer();
+      expect(p.open()).toHaveLength(1);
+      inner!();
+      expect(p.open()).toHaveLength(0);
+    });
+
+    it("a listener that comes and goes meanwhile stops nothing", () => {
+      const p = immediate();
+      let added = false;
+      const outer = p.store.subscribe(() => {
+        if (added) return;
+        added = true;
+        p.store.subscribe(() => {})(); // comes and goes
+      });
+      expect(p.open()).toHaveLength(1);
+      outer();
+      expect(p.open()).toHaveLength(0);
+      const again = p.store.subscribe(() => {});
+      expect(p.open()).toHaveLength(1);
+      again();
+      expect(p.open()).toHaveLength(0);
+    });
+  });
 });

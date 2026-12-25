@@ -456,6 +456,27 @@ describe("createLiveQuery", () => {
     expect(outer).toBe(runs + 1);
   });
 
+  it("a result that cannot be compared is a new one", async () => {
+    const [id, setId] = createSignal(1);
+    const query = createLiveQuery(async () => {
+      const current = id();
+      return {
+        get detail(): string {
+          throw new Error("unused");
+        },
+        id: current,
+      };
+    });
+    const ctrl = new AbortController();
+    const { states, done } = collect(liveStream(() => query()?.id, { signal: ctrl.signal }));
+    await settle();
+    setId(2);
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states.at(-1)).toEqual(ready(2));
+  });
+
   it("an object changed in place is still sent, even though it equals itself", async () => {
     const player = { x: 0 };
     const [version, setVersion] = createSignal(0);

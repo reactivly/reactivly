@@ -63,13 +63,18 @@ function someObject(value: unknown, visit: (object: object) => boolean): boolean
 
 /**
  * Whether a new result of a query can be dropped for the previous one: same content, and no object
- * in common. A common object may have been changed in place since, which cannot be seen here.
+ * in common. A common object may have been changed in place since, which cannot be seen here. A
+ * result that cannot be compared (a getter that throws) is a new one.
  */
 export function sameResult(previous: unknown, next: unknown): boolean {
-  if (!equal(previous, next)) return false;
-  const objects = new Set<object>();
-  someObject(previous, (object) => (objects.add(object), false));
-  return !someObject(next, (object) => objects.has(object));
+  try {
+    if (!equal(previous, next)) return false;
+    const objects = new Set<object>();
+    someObject(previous, (object) => (objects.add(object), false));
+    return !someObject(next, (object) => objects.has(object));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -172,7 +177,8 @@ interface Met {
   change?: Change;
   cost: number;
   base: unknown;
-  other?: Met;
+  /** On the first pair of a new object: its other pairs, by previous object. Rare, so created then. */
+  others?: Map<object, Met>;
 }
 
 /**
@@ -212,10 +218,11 @@ export function diff(prev: unknown, next: unknown, keys: unknown): { patch: Live
     if (depth < REMEMBER_FROM) return change();
 
     const first = met.get(b);
-    let pair = first;
-    while (pair && pair.prev !== a) pair = pair.other;
+    let pair = first?.prev === a ? first : first?.others?.get(a);
     if (!pair) {
-      met.set(b, (pair = { prev: a, cost: 0, base: undefined, other: first }));
+      pair = { prev: a, cost: 0, base: undefined };
+      if (first) (first.others ??= new Map()).set(a, pair);
+      else met.set(b, pair);
       pair.change = change();
     } else if (pair.change === undefined) {
       pair.change = equal(a, b) ? same(a) : whole(b); // inside itself: a patch cannot say so

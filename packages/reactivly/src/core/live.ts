@@ -248,6 +248,7 @@ export async function* liveStream<T>(
     return { status: "patch", patch, refreshing: state.refreshing };
   };
 
+  const patched = keys !== undefined && keys !== null && keys !== false; // "" is a key
   counters.subscriptions++;
   try {
     while (!done) {
@@ -258,10 +259,10 @@ export async function* liveStream<T>(
       next = undefined;
       // With `patch`, a ready object goes to `toUpdate` even with the same reference: it may have
       // been mutated in place.
-      const byContent = keys && state?.status === "ready" && typeof state.value === "object";
+      const byContent = patched && state?.status === "ready" && typeof state.value === "object";
       if (!state || (!byContent && sameState(last, state))) continue;
       last = state;
-      const update = keys ? toUpdate(state) : state;
+      const update = patched ? toUpdate(state) : state;
       if (update) yield update;
     }
   } finally {

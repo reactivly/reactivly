@@ -527,6 +527,19 @@ describe("live with a list", () => {
     await gen.return();
   });
 
+  it("an empty property name is a key like the others", async () => {
+    const list = [{ "": 1, name: "a" }];
+    const [version, setVersion] = createSignal(0);
+    const gen = liveStream(() => (version(), list), { patch: "" });
+    await gen.next();
+    list[0]!.name = "b";
+    setVersion(1);
+    await settle();
+    const { value } = await gen.next();
+    expect(value).toMatchObject({ status: "ready", value: [{ "": 1, name: "b" }] });
+    await gen.return();
+  });
+
   it("a row whose copy was reused is still compared by content", async () => {
     // Row 1 stays the same for two updates (its copy is reused, also after moving), then
     // changes in place, nested data included.
@@ -833,6 +846,16 @@ describe("nested patches", () => {
     const first = copy(deep(1));
     expect(diff(first, deep(1), true).patch).toEqual({});
     expect(diff(first, deep(2), true).base).toBeDefined();
+  });
+
+  it("many objects that become the same one", () => {
+    // Each pair is found at once: searched one by one, 100,000 take far longer than the test may.
+    const nested = (entry: (i: number) => object) => ({
+      a: { b: { c: { items: Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, entry(i)])) } } },
+    });
+    const shared = { v: 1 };
+    const next = nested(() => shared);
+    expect(diff(nested((i) => ({ v: i % 2 })), next, true).base).toEqual(next);
   });
 
   it("applying to something else is an error", () => {

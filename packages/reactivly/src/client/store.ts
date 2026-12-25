@@ -53,6 +53,7 @@ export function createLiveStore<U extends AnyLiveUpdate>(
   const listeners = new Set<() => void>();
   let state: LiveState<T> = options.initial ?? { status: "loading" };
   let received = false; // or `state` is still the initial one
+  let following = false; // true before `stop` is set: a source may give its first state at once
   let stop: (() => void) | undefined;
 
   const onState = (next: LiveState<T>) => {
@@ -71,9 +72,13 @@ export function createLiveStore<U extends AnyLiveUpdate>(
     subscribe(listener) {
       const mine = () => listener(); // the same function may listen twice
       listeners.add(mine);
-      if (source.enabled !== false) stop ??= client.follow<T>((_, on) => start(on), onState);
+      if (source.enabled !== false && !following) {
+        following = true;
+        stop = client.follow<T>((_, on) => start(on), onState);
+      }
       return () => {
         if (!listeners.delete(mine) || listeners.size > 0) return;
+        following = false;
         stop?.();
         stop = undefined;
       };
