@@ -18,8 +18,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** A live value of 100 KB, and how many times the transport took one. */
-function source() {
+/** A live value of `size` bytes (100 KB), and how many times the transport took one. */
+function source(size = 100_000) {
   const [text, setText] = createSignal("");
   const state = { sent: 0 };
   async function* stream(signal?: AbortSignal) {
@@ -30,7 +30,7 @@ function source() {
   }
   const write = async (n: number) => {
     for (let i = 0; i < n; i++) {
-      setText(String(i % 10).repeat(100_000));
+      setText(String(i % 10).repeat(size));
       await tick(1);
     }
   };
@@ -92,7 +92,8 @@ describe("a client that stops reading", () => {
   });
 
   it("tRPC over SSE waits: the states in between are skipped", async () => {
-    const s = source();
+    // The system buffers up to about 10 MB before the server waits (Linux): 40 MB are far beyond.
+    const s = source(1_000_000);
     const t = initTRPC.create();
     const server = createHTTPServer({
       router: t.router({ text: t.procedure.subscription(({ signal }) => s.stream(signal)) }),
@@ -103,8 +104,8 @@ describe("a client that stops reading", () => {
     const res = await new Promise<http.IncomingMessage>((r) => req.once("response", r));
     res.pause();
     await until(() => s.state.sent > 0);
-    await s.write(100);
-    expect(s.state.sent).toBeLessThan(50);
+    await s.write(40);
+    expect(s.state.sent).toBeLessThan(20);
   });
 });
 
