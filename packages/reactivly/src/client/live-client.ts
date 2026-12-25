@@ -149,7 +149,10 @@ export interface LiveClient<C> {
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object";
 
-/** Same content, for plain values and dates. Anything else is only equal to itself. */
+/**
+ * Same content, for plain values and dates. Anything else is only equal to itself. Close to `equal` of
+ * the core, on purpose: the client imports no code from it, only types.
+ */
 function sameContent(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (!isObject(a) || !isObject(b)) return false;

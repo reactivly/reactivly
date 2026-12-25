@@ -167,6 +167,29 @@ describe("createSqliteListener, failures", () => {
     await reader.stop();
     listener.close();
   });
+
+  it("a first read that fails after its readers left does not re-run the next ones", async () => {
+    app.exec(changesTriggerSql(items));
+    let failLate: ((error: Error) => void) | undefined;
+    const query = async (sql: string): Promise<unknown[]> => {
+      if (!failLate) await new Promise((_, reject) => (failLate = reject)); // the first query only
+      return app.prepare(sql).all();
+    };
+    const listener = createSqliteListener({ path, query, interval: 50 });
+    const first = observe(listener, items);
+    await until(() => failLate !== undefined);
+    await first.stop();
+
+    const second = observe(listener, items);
+    await second.started();
+    await sleep(100);
+    const runs = second.runs();
+    failLate!(new Error("late"));
+    await sleep(200);
+    expect(second.runs()).toBe(runs);
+    await second.stop();
+    listener.close();
+  });
 });
 
 describe("createSqliteListener, triggers mode", () => {
