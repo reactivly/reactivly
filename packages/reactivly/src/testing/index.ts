@@ -127,7 +127,7 @@ export function watchLive<T>(
   const { timeout: longest = 1000 } = options;
   const ctrl = new AbortController();
   const stream: AsyncIterable<LiveUpdate<T>> =
-    typeof source === "function" ? liveStream(source, { signal: ctrl.signal }) : source;
+    typeof source === "function" ? liveStream(source, { signal: ctrl.signal, formatError: messageOf }) : source;
   const iterator = stream[Symbol.asyncIterator]();
   const states: LiveState<T>[] = [];
   let taken = 0;
@@ -203,6 +203,9 @@ export function watchLive<T>(
     },
   };
 }
+
+/** The real message: a test must say why it failed. */
+const messageOf = (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) });
 
 function describe(state: unknown): string {
   try {

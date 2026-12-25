@@ -9,6 +9,7 @@ import {
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
+import { originalError, tell } from "./errors.js";
 import { sameResult } from "./patch.js";
 import { counters } from "./stats.js";
 import { insideLive, markLiveQuery, reportWaiting, withWaiting } from "./waiting.js";
@@ -38,7 +39,7 @@ export interface LiveQueryRetry {
    */
   attempts?: number;
   /**
-   * Called with every error. `false` for a final refusal (not allowed, not found): the readers get
+   * Called with every error: only decides, see `onError` to log. `false` for a final refusal (not allowed, not found): the readers get
    * it at once, and the query waits for the next change. Every error is retried by default.
    */
   when?: (error: unknown) => boolean;
@@ -50,6 +51,11 @@ export interface LiveQueryOptions {
    * value instead of getting the error. A change of what it read runs it at once. Off by default.
    */
   retry?: boolean | LiveQueryRetry;
+  /**
+   * Called once for each failed run, however many readers there are, also when it is retried: to log.
+   * Does not change what the readers get.
+   */
+  onError?: (error: unknown) => void;
 }
 
 type State<T> =
@@ -106,6 +112,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
     }
   };
 
+  const { onError } = options;
+
   // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
   const call = (args: A) => withWaiting(undefined, () => fn(...args));
 
@@ -131,6 +139,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         let dirty = false;
         /** A source went down during the run: readers have the error, the next run decides. */
         let sourceDown = false;
+        /** Given to `onError` when a source went down during a run: the next run fails with it too. */
+        let sourceError: { error: unknown } | undefined;
         let arming = false;
         let disposed = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,10 +163,15 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
                 effect: () => run(),
                 // A read that now throws (its source is down) is a change too: the query runs, and
                 // its readers get the error with the last value.
-                error: (error) => {
-                  if (error === keepDependencies || disposed) return;
+                error: (thrown) => {
+                  if (thrown === keepDependencies || disposed) return;
+                  const error = originalError(thrown);
                   if (!running) return run();
                   dirty = true;
+                  if (onError && sourceError?.error !== error) {
+                    sourceError = { error };
+                    tell(onError, error);
+                  }
                   if (retries(error)) return; // readers keep the last value
                   // Not after the run, which may take long, or never end.
                   sourceDown = true;
@@ -226,15 +241,19 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             .then(
               (value) => {
                 failures = 0;
+                if (!dirty) sourceError = undefined;
                 // Same content (a write that changes nothing here): the previous value keeps its
                 // reference, so no reader sees a change. Compared once, for all of them.
                 if (last && sameResult(last.current, value)) value = last.current as Awaited<T>;
                 last = { current: value };
                 if (!sourceDown) publish({ status: "ready", value });
               },
-              (error: unknown) => {
-                if (error instanceof NotReadyError) return void (notReady = error);
+              (thrown: unknown) => {
+                if (thrown instanceof NotReadyError) return void (notReady = thrown);
+                const error = originalError(thrown);
                 counters.errors++;
+                if (sourceError?.error === error) sourceError = undefined; // told when it happened
+                else if (onError) tell(onError, error);
                 failures = retries(error) ? failures + 1 : 0;
                 if (!sourceDown && (failures === 0 || failures >= attempts))
                   publish({ status: "error", error, value: last });

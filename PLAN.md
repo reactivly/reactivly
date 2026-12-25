@@ -129,8 +129,10 @@ type LiveState<T> =
 
 interface LiveError {
   message: string;
-} // par défaut ; option formatError pour changer
+} // « Internal error » par défaut ; option formatError pour changer
 ```
+
+**Erreurs.** Le message d'une erreur peut contenir du SQL, un hôte ou un chemin : par défaut, le client ne le reçoit pas, quel que soit `NODE_ENV` (un oubli de réglage ne doit pas provoquer de fuite). L'erreur va alors dans la console du serveur, une fois par objet et non par abonné, sauf si un `onError` de `createLiveQuery` l'a déjà reçue. `onError` est appelé une fois par exécution ratée, essais de `retry` compris. Solid emballe l'erreur de ce qu'on lit dans une classe qu'il n'exporte pas : la requête la déballe, pour que `instanceof` marche dans `onError`, `retry.when` et `formatError`. `watchLive` garde le vrai message : un test doit dire pourquoi il échoue.
 
 Les états identiques consécutifs sont dédupliqués. Si le consommateur est lent, seuls les états les plus récents sont gardés, à condition que le transport attende son client. Vérifié (`test/slow.test.ts`) : tRPC attend en SSE ; en WebSocket, ni tRPC ni oRPC n'attendent (`ws.send` sans contrôle), et tout s'accumule en mémoire. D'où `dropSlowClients`, qui coupe une connexion dont la file dépasse un seuil sans se vider.
 

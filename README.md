@@ -289,7 +289,7 @@ byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsBy
 - `fn` gets what the transport calls the procedure with (`{ ctx, input }` in tRPC, `{ context, input }` in oRPC), and returns a value or an accessor: `ctx.session.posts` and `ctx.session.posts()` are the same. It runs again at each change, so it only reads: no side effect.
 - It can read anything reactive: an accessor (`counter`), a memo, a live query (`postsByLength(minLength())`), a store or a projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
 - The subscription ends with the client's: everything created for it is disposed and in-flight async work is cancelled.
-- `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
+- `options.formatError`: turns a thrown error into what the client receives. By default, the client only gets `"Internal error"` ([errors](#errors)).
 - `options.patch`: sends `LiveUpdate<T>`s: a whole `LiveState<T>` first, then patches (below). `true` for a value without a list to follow; the name of the key (a string or a number, unique in the list) for a list; an object with the shape of the value for the lists it holds; `{ key, rows }` for lists inside the rows of a list. Without `patch`, whole states only.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
@@ -430,6 +430,7 @@ A query shared by every reader, declared **at module level** and read like a sig
 - When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
+- `options.onError(error)`: called once for each failed run, whatever the number of readers, to log ([errors](#errors)).
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts
@@ -441,7 +442,7 @@ const ranking = createLiveQuery(readRanking, {
 With `retry`, readers keep the last value (or stay `loading`) while the query is tried again: after `minDelay` (250 ms),
 then twice longer each time up to `maxDelay` (10 s), with jitter. A change of what the query read runs it at once.
 `when(error)` tells a passing failure from a final refusal: `false` gives the error to the readers, without retrying.
-It sees every error: log them there. `attempts: 5` also gives readers the error after 5 failures in a row, for an
+To log errors, use `onError`, which also sees the retried ones. `attempts: 5` also gives readers the error after 5 failures in a row, for an
 outage that lasts; the attempts go on.
 
 For a result that changes without a notification (time passing, another service), read a signal that a timer sets:
@@ -683,6 +684,30 @@ Everything else is plain Solid:
 | Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
+
+### Errors
+
+The message of an error can hold what a client must not see: SQL, a host name, a path. So by default, clients get
+`{ status: "error", error: { message: "Internal error" } }`, and the error goes to the console of the server, once,
+however many clients follow the query.
+
+Log with `onError`, and show the errors meant for users with `formatError`:
+
+```ts
+class Refused extends Error {} // its message is for the user
+
+const inbox = createLiveQuery(readInbox, {
+  retry: { when: (error) => !(error instanceof Refused) },
+  onError: (error) => error instanceof Refused || logger.error(error), // once per failed run, retried or not
+});
+
+const formatError = (error: unknown) => ({ message: error instanceof Refused ? error.message : "Try again later" });
+// in the router
+inbox: t.procedure.subscription(live(({ ctx }) => inbox(ctx.user), { formatError })),
+```
+
+An error given to `onError`, or a procedure with a `formatError`, writes nothing to the console. The `errorFormatter`
+of tRPC does not see these errors: they are sent as data, and the subscription stays open.
 
 ### Reading a value right after writing it
 

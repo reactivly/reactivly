@@ -6,7 +6,8 @@ import { createMemo } from "@solidjs/signals";
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
 import { createDB } from "mysql-memory-server";
 import mysql from "mysql2/promise";
-import { liveStream, type LiveState } from "../src/index.js";
+import { type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import {
   changesTriggerSql,
   createMysqlListener,

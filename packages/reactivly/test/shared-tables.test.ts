@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { pgTable, serial } from "drizzle-orm/pg-core";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
-import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
+import { createLiveQuery, type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { createChannels, quoteIdent, quoteLiteral, tableAccessor, tableName } from "../src/shared/tables.js";
 import { settle, tick } from "./helpers/time.js";
 

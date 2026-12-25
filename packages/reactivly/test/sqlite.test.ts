@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { liveStream, type LiveState } from "../src/index.js";
+import { type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { changesTriggerSql, createSqliteListener, type SqliteListenerMode } from "../src/sqlite/index.js";
 
 const items = sqliteTable("items", { id: integer("id").primaryKey(), name: text("name") });
