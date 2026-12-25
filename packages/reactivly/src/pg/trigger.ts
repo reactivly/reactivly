@@ -89,8 +89,6 @@ export function dispatch(channel: string, payload: string | undefined, active: (
  * SQL creating the triggers that tell the listener what each statement writes: insert, update,
  * delete or truncate. Run it once per table, in a migration: whatever the queries follow later
  * (`listener.table(table, { by, value })`), and whatever the columns become, it stays the same.
- *
- * It replaces the triggers of the previous versions.
  */
 export function notifyTriggerSql(table: TableRef): string {
   const schema = tableSchema(table);
@@ -138,23 +136,6 @@ BEGIN
   RETURN NULL;
 END;
 `;
-  // Up to 0.7, `by` had its own triggers, named after the table and the column.
-  const previous = `
-DECLARE
-  old record;
-BEGIN
-  FOR old IN
-    SELECT t.tgname, p.oid::regprocedure AS fn FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-    WHERE t.tgrelid = ${quoteLiteral(on)}::regclass AND NOT t.tgisinternal
-      AND (starts_with(p.proname::text, ${quoteLiteral(`${tableName(table).replace(/[%:=]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}_changes:`)}) OR p.proname ~ '^reactivly:[0-9a-f]{32}$')
-  LOOP
-    EXECUTE format('DROP TRIGGER %I ON %s', old.tgname, ${quoteLiteral(on)}::regclass);
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgfoid = old.fn::oid) THEN
-      EXECUTE format('DROP FUNCTION %s', old.fn);
-    END IF;
-  END LOOP;
-END;
-`;
   const trigger = (operation: string) => quoteIdent(fit(`${base}_${operation.toLowerCase()}`));
   const drop = (operation: string) => `DROP TRIGGER IF EXISTS ${trigger(operation)} ON ${on};`;
   const create = (operation: string) => `CREATE TRIGGER ${trigger(operation)} AFTER ${operation} ON ${on} `;
@@ -173,9 +154,7 @@ ${execute("UPDATE", `REFERENCING OLD TABLE AS ${OLD} NEW TABLE AS ${NEW} `)}
 ${execute("DELETE", `REFERENCING OLD TABLE AS ${OLD} `)}
 END;
 `;
-  return `DO ${dollar(previous)};
-DROP TRIGGER IF EXISTS ${quoteIdent(`${tableName(table)}_changes_trigger`)} ON ${on};
-CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
+  return `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
 ${["INSERT", "UPDATE", "DELETE", "TRUNCATE"].map(drop).join("\n")}
 DO ${dollar(triggers)};
 ${create("TRUNCATE")}${call()};`;

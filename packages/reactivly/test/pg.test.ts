@@ -149,7 +149,7 @@ describe("createPgListener", () => {
     client.notify("items_changes", `#${hash("4:nameb")}${hash("2:id1")}`);
     await settle();
     expect(runs).toEqual([2, 2, 2]);
-    client.notify("items_changes", "INSERT"); // the trigger of 0.7: it does not say which values
+    client.notify("items_changes", "INSERT"); // a trigger of your own: it does not say which values
     await settle();
     expect(runs).toEqual([3, 3, 3]);
 

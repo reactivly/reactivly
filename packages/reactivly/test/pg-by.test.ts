@@ -1,5 +1,4 @@
 // Targeted notifications, against a real PostgreSQL.
-import { readFileSync } from "node:fs";
 import { createSignal } from "@solidjs/signals";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -208,27 +207,6 @@ describe("listener.table(table, { by, value })", () => {
     await query("INSERT INTO messages (owner_id) VALUES ('ann')");
     expect(await counts(here, there)).toEqual([1, 0]);
     await Promise.all([here.stop(), there.stop()]);
-  });
-
-  it("replaces the triggers of 0.7, and leaves the others", async () => {
-    const long = "c".repeat(60);
-    await query(`CREATE TABLE legacy (owner_id text, ${long} text)`);
-    await query(readFileSync(new URL("./fixtures/triggers-0.7.sql", import.meta.url), "utf8"));
-    await query(`CREATE FUNCTION mine() RETURNS trigger AS $$ BEGIN RETURN NULL; END $$ LANGUAGE plpgsql;
-      CREATE TRIGGER mine AFTER INSERT ON legacy FOR EACH STATEMENT EXECUTE FUNCTION mine()`);
-    const triggers = async () =>
-      (await query("SELECT tgname FROM pg_trigger WHERE tgrelid = 'legacy'::regclass ORDER BY 1")).rows.map((r) => r.tgname);
-    expect(await triggers()).toHaveLength(10); // one for the table, four for each column, and ours
-    for (let i = 0; i < 2; i++) {
-      await query(notifyTriggerSql("legacy"));
-      expect(await triggers()).toEqual(["legacy_changes_delete", "legacy_changes_insert", "legacy_changes_truncate", "legacy_changes_update", "mine"]);
-    }
-    const left = await query("SELECT proname FROM pg_proc WHERE proname LIKE 'legacy%' OR proname LIKE 'reactivly:%'");
-    expect(left.rows.map((r) => r.proname)).toEqual(["legacy_changes_notify"]);
-    const ann = await reader("owner_id", "ann", "legacy");
-    await query("INSERT INTO legacy VALUES ('ann'), ('bob')");
-    expect(await ann.runs()).toBe(1);
-    await ann.stop();
   });
 
   it.each([
