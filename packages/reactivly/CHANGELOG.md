@@ -1,5 +1,14 @@
 # @reactivly/core
 
+## 0.9.0
+
+### Minor Changes
+
+- b61c0bd: `createReactivly({ query, task, live })` gives `live`, `liveStream`, `createLiveQuery` and `createLiveTask` with the default
+  options of an application: `retry`, `onError`, `formatError`. Same signatures; an option given to one of them wins over
+  its default, and a `retry` object completes it. The ESLint rules know its `createLiveQuery`: they now go by that name,
+  whatever file it is imported from.
+
 ## 0.8.0
 
 ### Minor Changes
