@@ -595,31 +595,30 @@ await listener.close();
 The number of `channel()` also goes up once the channel is observed, at first and after a reconnection, for what was sent
 before. A change means "read your data again", not that a notification arrived.
 
-The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
-in a migration. `channelFor(table)` gives the channel name.
+The table needs a trigger to tell what is written. `notifyTriggerSql(table)` returns its SQL: run it once per table, in a
+migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
+`channelFor(table)` gives the channel name, `<table>_changes`. A Drizzle table of a `pgSchema("chat")` works too: its
+channel is `chat.<table>_changes`.
 
 #### Only the rows of one user, or one room
 
-With one notification per table, a message sent to one user re-runs the query of every user. Name a column, and only
-the readers of the values touched re-run:
+With `listener.table(messages)`, a message sent to one user re-runs the query of every user. Name a column, and only
+the readers of the values touched re-run. The trigger is the same, so this needs no migration:
 
 ```ts
-// in a migration
-await client.query(notifyTriggerSql(messages, { by: messages.ownerId })); // or by: "owner_id"
-
 const inbox = createLiveQuery(async (user: string) => {
-  const table = listener.table(messages, { by: messages.ownerId, value: user })();
+  const table = listener.table(messages, { by: messages.ownerId, value: user })(); // or by: "owner_id"
   return db.select().from(table).where(eq(table.ownerId, user));
 });
 ```
 
-- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. Without the triggers of that column, the query never re-runs.
+- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. With a column name that does not exist, the query is not re-run.
 - An update that changes the column re-runs the readers of the old value and of the new one. `TRUNCATE` re-runs those of every value. A row whose column is `NULL` re-runs nobody.
-- A statement notifies once per distinct value, however many rows it touches. On 100,000 rows inserted at once, the triggers added about 0.2 s (100 values) to 0.4 s (100,000 values) to an insert of 0.25 s.
-- `value` is compared with what PostgreSQL writes for `column::text`: a `uuid` in lower case, for example.
-- Several columns can have their triggers, along with those of `notifyTriggerSql(table)`. A `by` trigger does not notify `listener.table(table)` alone.
-- The value is in the name of the channel. PostgreSQL has no permission on channels: any role connected to the database can listen to one it can name, and learn when the rows of that value change (never their content).
-- A channel name is at most 63 bytes in PostgreSQL: longer ones are replaced by a hash, on both sides.
+- A statement that writes more than 100 rows, or too many values for a notification (8,000 bytes), re-runs every reader of the table. So does a reader of a value longer than 200 characters, at each write. When in doubt, a query runs once too often, never too rarely.
+- `value` is compared as text with what PostgreSQL writes: a `uuid` in lower case, `"1.50"` for a `numeric(10, 2)`. Do not follow a `timestamptz`: its text depends on the time zone of the connection that writes.
+- Every server receives a notification for each write to the tables it reads, and sorts them in memory.
+- The trigger costs about 0.1 ms per statement writing one row, 1 ms for 50 rows, and next to nothing beyond 100 rows (measured on a table of 8 columns).
+- The notification holds a short hash of each value, not the value. PostgreSQL has no permission on channels: any role connected to the database can listen, and check whether a value it guesses was written.
 
 Whether a user may read these rows is yours to check, in the procedure: take `user` from the session, not from the input.
 
