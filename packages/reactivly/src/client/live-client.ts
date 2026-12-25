@@ -1,7 +1,32 @@
 // Follows live subscriptions over any transport: one connection for the page, updates applied in
 // order, subscriptions started again when they end.
-import type { LiveState, LiveUpdate } from "../core/protocol.js";
+import type { LiveError, LiveState, LiveUpdate } from "../core/protocol.js";
 import { applyLiveUpdate } from "./apply.js";
+
+/**
+ * A `LiveState` as a client gives it, with what only the client knows. Code that takes a `LiveState`
+ * takes it too.
+ */
+export type LiveClientState<T> =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      value: T;
+      refreshing: boolean;
+      /**
+       * The value was received before the subscription was interrupted, so it may be out of date. Gone
+       * with the first value received since, even the same one.
+       */
+      stale?: true;
+    }
+  | {
+      status: "error";
+      /** `lost`: the subscription itself failed. Otherwise, the error comes from what the procedure reads. */
+      error: LiveError & { lost?: true };
+      value?: T;
+      /** As above: `value` was received before the interruption. */
+      stale?: true;
+    };
 
 /** What a subscription reports to. Pass it as is to tRPC's `subscribe(input, on)`. */
 export interface LiveSubscriber<T> {
@@ -10,6 +35,11 @@ export interface LiveSubscriber<T> {
   readonly onData: (update: LiveUpdate<T>) => void;
   readonly onError: (error: unknown) => void;
   readonly onComplete: () => void;
+  /**
+   * For a transport that resumes subscriptions by itself, as tRPC: `connecting` when the connection is
+   * cut. Without it, a cut is not seen, and the value is not `stale`.
+   */
+  readonly onConnectionStateChange: (connection: { readonly state: string; readonly error?: unknown }) => void;
 }
 
 /** What starts a subscription returns: tRPC's `{ unsubscribe }`, or a stream (oRPC). */
@@ -73,8 +103,11 @@ export interface LiveClientSource<T> {
   readonly queryKey: readonly unknown[];
   /** `false` subscribes to nothing: the state stays `loading`. */
   readonly enabled?: boolean;
-  /** As `follow` of the client. `onRestart` is called when it restarts: every value is to be forgotten. */
-  readonly follow: (onState: (state: LiveState<T>) => void, onRestart: () => void) => () => void;
+  /**
+   * As `follow` of the client. `onRestart` is called when it restarts: every value is to be forgotten.
+   * `onLost` when it is cut before its first value: one kept from a previous `follow` is stale.
+   */
+  readonly follow: (onState: (state: LiveClientState<T>) => void, onRestart: () => void, onLost: () => void) => () => void;
   /** How many times the client restarted: a value kept from before belongs to another account. */
   readonly restarts: () => number;
 }
@@ -84,10 +117,11 @@ export interface LiveClient<C> {
    * Follows a live procedure until the returned function is called. `onState` gets whole states,
    * patches applied, and nothing when the content did not change. A subscription that fails gives
    * an `error` state with the last value, then a `ready` one when it is back, even with the same value.
+   * While it is interrupted, the value is `stale`.
    */
   follow<T>(
     start: (connection: C, on: LiveSubscriber<T>) => LiveSubscription<T>,
-    onState: (state: LiveState<T>) => void
+    onState: (state: LiveClientState<T>) => void
   ): () => void;
   /**
    * A procedure and its input, for `useLive` (React) or `createLiveStore`. `name` identifies the
@@ -136,9 +170,11 @@ function same(a: unknown, b: unknown): boolean {
   }
 }
 
-/** The last value of a state, if it has one. */
-const valueOf = <T>(state: LiveState<T> | undefined): { value: T } | undefined =>
-  state && state.status !== "loading" && "value" in state ? { value: state.value as T } : undefined;
+/** The last value of a state, if it has one, and whether it is stale. */
+const valueOf = <T>(state: LiveClientState<T> | undefined): { value: T; stale?: true } | undefined =>
+  state && state.status !== "loading" && "value" in state
+    ? { value: state.value as T, ...(state.stale && { stale: true }) }
+    : undefined;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -224,8 +260,9 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
 
   function follow<T>(
     start: (connection: C, on: LiveSubscriber<T>) => LiveSubscription<T>,
-    onState: (state: LiveState<T>) => void,
-    onRestart?: () => void
+    onState: (state: LiveClientState<T>) => void,
+    onRestart?: () => void,
+    onLost?: () => void
   ) {
     /** Changes when a subscription ends: what the previous ones still send is ignored. */
     let turn = 0;
@@ -234,16 +271,18 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = minDelay;
     /** What `onState` got last. */
-    let shown: LiveState<T> | undefined;
-    /** What the current subscription sent: the base of its next patch. */
+    let shown: LiveClientState<T> | undefined;
+    /** What the current subscription sent since the last cut: the base of its next patch. */
     let received: LiveState<T> | undefined;
+    /** It had sent a value before that cut. */
+    let resumed = false;
     let startedAt = 0;
 
-    const show = (next: LiveState<T>) => {
+    const show = (next: LiveClientState<T>) => {
       const last = valueOf(shown);
       const value = valueOf(next);
       // Same content: the value keeps its reference, for UIs that compare it.
-      if (last && value && same(last.value, value.value)) next = { ...next, value: last.value } as LiveState<T>;
+      if (last && value && same(last.value, value.value)) next = { ...next, value: last.value } as LiveClientState<T>;
       if (same(shown, next)) return;
       shown = next;
       tell(() => onState(next));
@@ -257,12 +296,23 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       stop?.(how);
     };
 
+    /** Until the next value, what is shown may be out of date. */
+    const interrupted = () => {
+      resumed ||= valueOf(received) !== undefined;
+      received = undefined;
+      if (shown && shown.status !== "loading" && "value" in shown) show({ ...shown, stale: true });
+      else if (onLost) tell(onLost);
+    };
+
     const ended = (error: unknown, failed: boolean, how: End = "over") => {
-      const worked = valueOf(received) !== undefined;
+      const worked = resumed || valueOf(received) !== undefined;
       const mine = turn + 1;
       halt(how);
       if (mine !== turn) return; // stopped or restarted by what `halt` called
-      if (failed || !worked) show({ status: "error", error: { message: messageOf(error), lost: true }, ...valueOf(shown) });
+      const last = valueOf(shown);
+      if (failed || !worked)
+        show({ status: "error", error: { message: messageOf(error), lost: true }, ...(last && { ...last, stale: true }) });
+      else interrupted();
       if (mine !== turn) return; // or by `onState`
       if (failed && retry.when && !retry.when(error)) return;
       if (mine !== turn) return; // or by `when`
@@ -278,7 +328,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       } catch (error) {
         return ended(error, true, "stopped"); // a patch that does not apply: start again from a whole value
       }
-      if (received.status === "error") show({ ...valueOf(shown), ...received });
+      if (received.status === "error") show("value" in received ? received : { ...valueOf(shown), ...received });
       // A subscription started again loads: what is shown stays until its first value.
       else if (received.status === "ready" || !shown) show(received);
     };
@@ -297,6 +347,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         if (subscription && "unsubscribe" in subscription) subscription.unsubscribe();
       };
       received = undefined;
+      resumed = false;
       startedAt = Date.now();
       const on: LiveSubscriber<T> = {
         signal: ctrl.signal,
@@ -308,6 +359,10 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
         onComplete: () => {
           over = true;
           if (mine === turn) ended(new Error("The subscription ended without a value"), false);
+        },
+        onConnectionStateChange: ({ state, error }) => {
+          // Also `connecting` the first time, with no error and nothing shown.
+          if (mine === turn && state === "connecting" && (error || valueOf(shown))) interrupted();
         },
       };
       try {
@@ -353,8 +408,8 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       type Start = (input: unknown, on: LiveSubscriber<never>) => LiveSubscription<never>;
       return {
         queryKey: input === undefined ? [id, name] : [id, name, input], // `null` is an input
-        follow: (onState: (state: LiveState<never>) => void, onRestart: () => void) =>
-          follow<never>((connection, on) => (procedure(connection) as unknown as Start)(input, on), onState, onRestart),
+        follow: (onState: (state: LiveClientState<never>) => void, onRestart: () => void, onLost: () => void) =>
+          follow<never>((connection, on) => (procedure(connection) as unknown as Start)(input, on), onState, onRestart, onLost),
         restarts: () => restarts,
       };
     },

@@ -6,13 +6,14 @@ import {
   type AnyLiveUpdate,
   type LiveClientRetry,
   type LiveClientSource,
+  type LiveClientState,
   type LiveSource,
   type LiveStore,
   type LiveValue,
 } from "../client/index.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
-export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveSource, LiveValue } from "../client/index.js";
+export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
 export interface UseLiveOptions {
@@ -40,7 +41,8 @@ const hashKey = (key: readonly unknown[]) =>
 
 /**
  * Follows a `live()` procedure. Returns its whole state, whether the server sends whole values or
- * patches, and starts the subscription again when it ends.
+ * patches, and starts the subscription again when it ends. While it is interrupted, the state is
+ * `stale`: its value may be out of date.
  *
  * ```tsx
  * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
@@ -54,14 +56,14 @@ const hashKey = (key: readonly unknown[]) =>
  * const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
  * ```
  */
-export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveState<T>;
-export function useLive<U extends AnyLiveUpdate>(source: LiveSource<U>, options?: UseLiveOptions): LiveState<LiveValue<U>>;
+export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveClientState<T>;
+export function useLive<U extends AnyLiveUpdate>(source: LiveSource<U>, options?: UseLiveOptions): LiveClientState<LiveValue<U>>;
 export function useLive<T>(
   source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
   options: UseLiveOptions = {}
-): LiveState<T> {
+): LiveClientState<T> {
   const id = source.enabled === false ? undefined : hashKey(source.queryKey);
-  const create = (initial?: LiveState<T>): { id: string | undefined; store: LiveStore<T> } => ({
+  const create = (initial?: LiveClientState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
     store:
       "follow" in source

@@ -58,7 +58,7 @@ pnpm --filter @examples/orpc test:e2e sse
 Self-contained, no database or server needed:
 
 ```bash
-pnpm --filter @examples/trpc test:sse            # tRPC SSE: streaming, and `signal` aborts on unsubscribe
+pnpm --filter @examples/trpc test:sse            # tRPC SSE: streaming, `signal` aborts on unsubscribe, `stale` during a cut
 pnpm --filter @examples/orpc test:sse            # oRPC SSE: same
 pnpm --filter @examples/orpc test:cancellation   # oRPC WebSocket: `signal` aborts on stop and on disconnect
 ```

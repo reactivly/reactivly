@@ -4,11 +4,6 @@
 /** Serializable error sent to the client. */
 export interface LiveError {
   message: string;
-  /**
-   * Set by the client, never sent: the subscription itself failed or was lost, and is started again. The
-   * others come from what the procedure reads.
-   */
-  lost?: true;
 }
 
 /** What a live subscription emits. */

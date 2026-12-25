@@ -6,6 +6,7 @@ import { createHTTPServer } from "@trpc/server/adapters/standalone";
 import { createMemo, createSignal, onCleanup } from "@solidjs/signals";
 import { EventSource } from "eventsource";
 import { liveStream } from "@reactivly/core";
+import { createLiveClient, type LiveClientState } from "@reactivly/core/client";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const [tick, setTick] = createSignal(0);
@@ -44,6 +45,18 @@ sub.unsubscribe();
 await sleep(500);
 check("unsubscribe aborts the server signal", aborted === 1, { aborted });
 check("…and the live subscription is disposed", active === 0, { active });
+
+// createLiveClient: a cut that EventSource repairs by itself (it waits a few seconds).
+const feed = createLiveClient({ connect: () => client });
+const states: LiveClientState<number>[] = [];
+const stop = feed.follow<number>((api, on) => api.stream.subscribe(undefined, on), (s) => void states.push(s));
+await sleep(500);
+server.closeAllConnections();
+for (let i = 0; i < 100 && states.length < 3; i++) await sleep(100);
+const value = { status: "ready", value: 1, refreshing: false };
+const expected = [value, { ...value, stale: true }, value];
+check("a cut makes the value stale, until it is received again", JSON.stringify(states) === JSON.stringify(expected), states);
+stop();
 
 server.close();
 console.log(failures ? `${failures} failure(s)` : "all good");

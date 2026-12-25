@@ -19,6 +19,7 @@ export type {
   LiveClientOptions,
   LiveClientRetry,
   LiveClientSource,
+  LiveClientState,
   LiveProcedure,
   LiveSubscriber,
   LiveSubscription,

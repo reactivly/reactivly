@@ -3,8 +3,8 @@ import { os, type RouterClient, type Schema } from "@orpc/server";
 import type { TRPCClient } from "@trpc/client";
 import { initTRPC } from "@trpc/server";
 import { expect, expectTypeOf, it } from "vitest";
-import { live, type LiveState } from "../src/index.js";
-import { createLiveClient, type LiveClientSource } from "../src/client/index.js";
+import { live } from "../src/index.js";
+import { createLiveClient, type LiveClientSource, type LiveClientState } from "../src/client/index.js";
 import { useLive } from "../src/react/index.js";
 
 type Row = { id: number; at: string };
@@ -38,11 +38,11 @@ const f = createLiveClient({ connect: () => c });
 // Checked by the compiler, never called.
 function Types() {
   expectTypeOf(f.source("a", ({ a }) => a.all.subscribe)).toEqualTypeOf<LiveClientSource<Row[]>>();
-  expectTypeOf(useLive(f.source("a", ({ a }) => a.n.subscribe))).toEqualTypeOf<LiveState<number>>();
-  expectTypeOf(useLive(f.source("a", ({ a }) => a.by.subscribe, "x"))).toEqualTypeOf<LiveState<{ input: string; rows: Row[] }>>();
-  expectTypeOf(useLive({ ...f.source("a", ({ a }) => a.by.subscribe, "x"), enabled: false })).toEqualTypeOf<LiveState<{ input: string; rows: Row[] }>>();
-  expectTypeOf(useLive(f.source("a", ({ o }) => o.all))).toEqualTypeOf<LiveState<Row[]>>();
-  expectTypeOf(useLive(f.source("a", ({ o }) => o.by, "x"))).toEqualTypeOf<LiveState<number>>();
+  expectTypeOf(useLive(f.source("a", ({ a }) => a.n.subscribe))).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(f.source("a", ({ a }) => a.by.subscribe, "x"))).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
+  expectTypeOf(useLive({ ...f.source("a", ({ a }) => a.by.subscribe, "x"), enabled: false })).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
+  expectTypeOf(useLive(f.source("a", ({ o }) => o.all))).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(f.source("a", ({ o }) => o.by, "x"))).toEqualTypeOf<LiveClientState<number>>();
   f.source("a", ({ a }) => a.obj.subscribe, { kind: "a", ids: [1] });
   f.source("a", ({ a }) => a.opt.subscribe);
   f.source("a", ({ a }) => a.opt.subscribe, "x");

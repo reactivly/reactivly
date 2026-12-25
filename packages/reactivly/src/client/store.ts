@@ -1,12 +1,11 @@
 // One live subscription as a store: what the hooks of each UI framework build on.
-import type { LiveState } from "../core/protocol.js";
 import {
   createLiveClient,
   type AnyLiveUpdate,
   type LiveClientRetry,
   type LiveClientSource,
-  type LiveSubscriber,
-  type LiveSubscription,
+  type LiveClientState,
+  type LiveProcedure,
   type LiveValue,
 } from "./live-client.js";
 
@@ -24,6 +23,8 @@ export interface LiveSource<U extends AnyLiveUpdate> {
     readonly onData: (update: U) => void;
     readonly onError: (error: unknown) => void;
     readonly onComplete: () => void;
+    /** Given by tRPC: without it, a cut is not seen and the value is not `stale`. */
+    readonly onConnectionStateChange: (connection: { readonly state: string; readonly error?: unknown }) => void;
   }) => { unsubscribe(): void } | AsyncIterable<U> | PromiseLike<AsyncIterable<U>>;
 }
 
@@ -31,12 +32,12 @@ export interface LiveStoreOptions<T> {
   /** When the subscription ends (refused, failed, completed by the server), it starts again. A client has its own. */
   retry?: LiveClientRetry;
   /** The state until the first one received. Defaults to `loading`. */
-  initial?: LiveState<T>;
+  initial?: LiveClientState<T>;
 }
 
 export interface LiveStore<T> {
   /** The current state, patches applied. The same object until it changes. */
-  get(): LiveState<T>;
+  get(): LiveClientState<T>;
   /** Calls `listener` after each change. Subscribed to the server while there is a listener. */
   subscribe(listener: () => void): () => void;
 }
@@ -60,13 +61,13 @@ export function createLiveStore<T>(
 ): LiveStore<T> {
   const { follow, restarts } = "follow" in source ? source : own<T>(source, options.retry);
   const listeners = new Set<() => void>();
-  let state: LiveState<T> = options.initial ?? loading;
+  let state: LiveClientState<T> = options.initial ?? loading;
   let restart = restarts(); // the one `state` was received after
   let received = false; // or `state` is still the initial one
   let following = false; // true before `stop` is set: a source may give its first state at once
   let stop: (() => void) | undefined;
 
-  const set = (next: LiveState<T>) => {
+  const set = (next: LiveClientState<T>) => {
     state = next;
     for (const listener of [...listeners]) listener();
   };
@@ -75,18 +76,21 @@ export function createLiveStore<T>(
     received = false;
     state = loading;
   };
-  const onState = (next: LiveState<T>) => {
+  const onState = (next: LiveClientState<T>) => {
     // Loading again (listened to again, or with an initial value): what is shown stays meanwhile.
     if (next.status === "loading" && state.status !== "loading") return;
     // An error keeps the last value, also one received before the last stop. Not the initial one.
     if (next.status === "error" && !("value" in next) && received && state.status !== "loading" && "value" in state)
-      next = { ...next, value: state.value };
+      next = { ...next, value: state.value, stale: true };
     if (next.status === "ready") received = true;
     set(next);
   };
   const onRestart = () => {
     forget();
     set(state);
+  };
+  const onLost = () => {
+    if (received && state.status !== "loading" && "value" in state && !state.stale) set({ ...state, stale: true });
   };
 
   return {
@@ -98,7 +102,7 @@ export function createLiveStore<T>(
       if (source.enabled !== false && !following) {
         if (restart !== restarts()) forget();
         following = true;
-        stop = follow(onState, onRestart);
+        stop = follow(onState, onRestart, onLost);
       }
       return () => {
         if (!listeners.delete(mine) || listeners.size > 0) return;
@@ -113,8 +117,7 @@ export function createLiveStore<T>(
 const loading = { status: "loading" } as const;
 
 /** A subscription without a client: one for it alone, which never restarts. */
-function own<T>(source: LiveSource<AnyLiveUpdate>, retry?: LiveClientRetry): Pick<LiveClientSource<T>, "follow" | "restarts"> {
-  const client = createLiveClient({ connect: () => undefined, retry });
-  const start = source.subscribe as unknown as (on: LiveSubscriber<T>) => LiveSubscription<T>;
-  return { follow: (onState) => client.follow<T>((_, on) => start(on), onState), restarts: () => 0 };
+function own<T>(source: LiveSource<AnyLiveUpdate>, retry?: LiveClientRetry) {
+  const start: LiveProcedure<undefined> = (_, on) => source.subscribe(on);
+  return createLiveClient({ connect: () => undefined, retry }).source("", () => start) as LiveClientSource<T>;
 }

@@ -3,7 +3,7 @@ import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { createLiveClient, createLiveStore, type LiveClientSource, type LiveSource } from "../src/client/index.js";
+import { createLiveClient, createLiveStore, type LiveClientSource, type LiveClientState, type LiveSource } from "../src/client/index.js";
 import { useLive, type LiveState, type LiveUpdate, type UseLiveOptions } from "../src/react/index.js";
 
 type Row = { id: number; name: string };
@@ -133,7 +133,7 @@ describe("useLive", () => {
     const hook = mount(p.source(), { retry: { minDelay: 100, when: (e) => (e as Error).message !== "refused" } });
     act(() => p.last().on.onData(ready(1)));
     act(() => p.last().on.onError(new Error("lost")));
-    expect(hook.last()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1 });
+    expect(hook.last()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1, stale: true });
     act(() => vi.advanceTimersByTime(101));
     expect(p.subs).toHaveLength(2);
     act(() => p.last().on.onData(ready(2)));
@@ -141,6 +141,27 @@ describe("useLive", () => {
     act(() => p.last().on.onError(new Error("refused")));
     act(() => vi.advanceTimersByTime(60_000));
     expect(p.subs).toHaveLength(2);
+  });
+
+  it("shows a cut and the return, even with the same value", () => {
+    const p = procedure<string>();
+    const container = dom.createElement("div");
+    const App = () => {
+      const state = useLive(p.source());
+      if (state.status === "loading") return "…";
+      return createElement("p", null, "value" in state ? state.value : "", state.stale ? " (reconnecting)" : "");
+    };
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => root.render(createElement(App)));
+    act(() => p.last().on.onData(ready("one")));
+    expect(container.textContent).toBe("one");
+    act(() => p.last().on.onConnectionStateChange({ state: "connecting", error: new Error("closed") }));
+    expect(container.textContent).toBe("one (reconnecting)");
+    act(() => p.last().on.onConnectionStateChange({ state: "pending", error: null }));
+    expect(container.textContent).toBe("one (reconnecting)");
+    act(() => p.last().on.onData(ready("one")));
+    expect(container.textContent).toBe("one");
   });
 
   it("follows a stream (oRPC), and aborts it", async () => {
@@ -192,11 +213,11 @@ describe("useLive", () => {
     // Checked by the compiler, never called.
     const Types = (text: LiveSource<LiveState<string | null>>) => {
       const whole = useLive(text);
-      expectTypeOf(whole).toEqualTypeOf<LiveState<string | null>>();
+      expectTypeOf(whole).toEqualTypeOf<LiveClientState<string | null>>();
       const list = useLive(procedure<Row[]>().source());
-      expectTypeOf(list).toEqualTypeOf<LiveState<Row[]>>();
+      expectTypeOf(list).toEqualTypeOf<LiveClientState<Row[]>>();
       const stream = useLive({ queryKey: [], subscribe: async () => (async function* (): AsyncGenerator<LiveUpdate<Row[]>> {})() });
-      expectTypeOf(stream).toEqualTypeOf<LiveState<Row[]>>();
+      expectTypeOf(stream).toEqualTypeOf<LiveClientState<Row[]>>();
       // @ts-expect-error a subscription that is not a live one
       useLive({ queryKey: [], subscribe: async () => (async function* (): AsyncGenerator<number> {})() });
     };
@@ -274,7 +295,7 @@ describe("with the source of a client", () => {
     act(() => s.last().on.onData({ status: "error", error: { message: "no" } }));
     expect(hook.last()).toEqual({ status: "error", error: { message: "no" }, value: "one" });
     act(() => s.last().on.onError(new Error("cut")));
-    expect(hook.last()).toEqual({ status: "error", error: { message: "cut", lost: true }, value: "one" });
+    expect(hook.last()).toEqual({ status: "error", error: { message: "cut", lost: true }, value: "one", stale: true });
     act(() => vi.advanceTimersByTime(101));
     act(() => s.last().on.onData(ready("one")));
     expect(hook.last()).toEqual(ready("one"));
@@ -372,7 +393,32 @@ describe("createLiveStore", () => {
     p.last().on.onData({ status: "loading" });
     expect(store.get()).toEqual(ready(1));
     p.last().on.onError(new Error("lost"));
-    expect(store.get()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1 });
+    expect(store.get()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1, stale: true });
+  });
+
+  it("a value kept while nobody listened is stale when the connection is cut", () => {
+    const p = procedure<number>();
+    const store = createLiveStore(p.source());
+    const stop = store.subscribe(() => {});
+    p.last().on.onData(ready(1));
+    stop();
+    const calls: LiveState<number>[] = [];
+    store.subscribe(() => calls.push(store.get()));
+    p.last().on.onConnectionStateChange({ state: "connecting", error: null }); // it opens
+    expect(calls).toEqual([]);
+    for (let i = 0; i < 2; i++) p.last().on.onConnectionStateChange({ state: "connecting", error: new Error("closed") });
+    p.last().on.onData({ status: "loading" });
+    expect(calls).toEqual([{ ...ready(1), stale: true }]);
+    p.last().on.onData(ready(1));
+    expect(calls.slice(1)).toEqual([ready(1)]);
+  });
+
+  it("an initial value is never stale", () => {
+    const p = procedure<number>();
+    const store = createLiveStore(p.source(), { initial: ready(0) });
+    store.subscribe(() => {});
+    p.last().on.onConnectionStateChange({ state: "connecting", error: new Error("closed") });
+    expect(store.get()).toEqual(ready(0));
   });
 
   describe("a source that gives its first state at once", () => {

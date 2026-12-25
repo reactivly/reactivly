@@ -32,7 +32,15 @@ async function listen(port = 0) {
     await new Promise((r) => http.close(r));
   };
   cleanups.push(close);
-  return { wss, close, url: `ws://127.0.0.1:${(http.address() as AddressInfo).port}` };
+  /** Refuses connections until `up`, on the same port. */
+  const { port: bound } = http.address() as AddressInfo;
+  const down = async () => {
+    const closed = new Promise((r) => http.close(r));
+    for (const ws of wss.clients) ws.terminate();
+    await closed;
+  };
+  const up = () => new Promise<void>((r) => http.listen(bound, "127.0.0.1", r));
+  return { wss, close, down, up, url: `ws://127.0.0.1:${bound}` };
 }
 
 const recorder = <T>() => {
@@ -59,16 +67,17 @@ async function setupTrpc() {
       yield* liveStream(() => ctx.account, { signal });
     }),
   });
-  const { wss, url } = await listen();
+  const { wss, url, down, up } = await listen();
   applyWSSHandler({ wss, router, createContext: ({ info }) => ({ account: info.connectionParams?.account ?? "" }) });
   let connected = 0;
+  let attempts = 0;
   wss.on("connection", () => connected++);
   const client = createLiveClient({
     connect: () => {
       const socket = createWSClient({
         url,
         connectionParams: () => ({ account: state.account }),
-        retryDelayMs: () => 10,
+        retryDelayMs: () => (attempts++, 10),
       });
       return { socket, api: createTRPCClient<typeof router>({ links: [wsLink({ client: socket })] }) };
     },
@@ -85,7 +94,7 @@ async function setupTrpc() {
     client.follow<string>(({ api }, on) => api.me.subscribe(undefined, on), r.on);
     return r;
   };
-  return { client, state, stops, wss, follow, followMe, setRows, connected: () => connected };
+  return { client, state, stops, wss, follow, followMe, setRows, down, up, connected: () => connected, attempts: () => attempts };
 }
 
 describe("over tRPC", () => {
@@ -140,6 +149,91 @@ const listened = <T>(store: { get(): LiveState<T>; subscribe(listener: () => voi
   const stop = store.subscribe(() => {});
   return { stop, last: () => store.get() as { status: string; value?: T } };
 };
+
+describe("a cut, over tRPC", () => {
+  const rows = [{ id: 1, name: "a" }];
+  const ready = (value: Row[]) => ({ status: "ready", value, refreshing: false });
+  const stale = (value: Row[]) => ({ ...ready(value), stale: true });
+  /** Follows the rows until the first value, then cuts. */
+  async function cut() {
+    const s = await setupTrpc();
+    const a = s.follow();
+    await until(() => a.last()?.status === "ready", "the first value");
+    await s.down();
+    await until(() => (a.last() as { stale?: true }).stale === true, "the cut");
+    return { ...s, a };
+  }
+
+  it("the same value after several attempts: told once, then no longer stale", async () => {
+    const s = await cut();
+    const before = s.attempts();
+    await until(() => s.attempts() >= before + 3, "several attempts");
+    expect(s.a.states).toEqual([ready(rows), stale(rows)]);
+    await s.up();
+    await until(() => s.a.states.length === 3, "the return");
+    expect(s.a.states[2]).toEqual(ready(rows));
+    const values = s.a.states.map((x) => (x as { value: Row[] }).value);
+    expect(values.every((v) => v === values[0])).toBe(true);
+    s.setRows((r) => [...r, { id: 2, name: "b" }]);
+    await until(() => s.a.last()?.value?.length === 2, "a patch after the return");
+    expect(s.a.states).toHaveLength(4);
+  });
+
+  it("another value: whole, and the next patch applies to it", async () => {
+    const s = await cut();
+    s.setRows([{ id: 5, name: "e" }, { id: 6, name: "f" }]);
+    await s.up();
+    await until(() => s.a.states.length === 3, "the return");
+    s.setRows((r) => r.slice(1));
+    await until(() => s.a.states.length === 4, "the patch");
+    expect(s.a.states.slice(1)).toEqual([stale(rows), ready([{ id: 5, name: "e" }, { id: 6, name: "f" }]), ready([{ id: 6, name: "f" }])]);
+  });
+
+  it("stopped meanwhile: nothing more", async () => {
+    const s = await cut();
+    s.a.stop();
+    await s.up();
+    const b = s.follow();
+    await until(() => b.last()?.status === "ready", "another subscription");
+    expect(s.a.states).toEqual([ready(rows), stale(rows)]);
+    expect(b.states).toEqual([ready(rows)]);
+  });
+
+  it("restart() meanwhile: loading, not stale", async () => {
+    const s = await cut();
+    s.client.restart();
+    await tick(50); // attempts of the new connection
+    expect(s.a.states).toEqual([ready(rows), stale(rows), { status: "loading" }]);
+    await s.up();
+    await until(() => s.a.last()?.status === "ready", "the return");
+    expect(s.a.states.slice(3)).toEqual([ready(rows)]);
+  });
+
+  it("a subscription that does not pass the whole of `on` works, and says nothing", async () => {
+    const s = await setupTrpc();
+    const a = recorder<Row[]>();
+    s.client.follow<Row[]>(({ api }, { onData, onError, onComplete }) => api.rows.subscribe(undefined, { onData, onError, onComplete }), a.on);
+    await until(() => a.last()?.status === "ready", "the first value");
+    await s.down();
+    await s.up();
+    s.setRows([]);
+    await until(() => a.last()?.value?.length === 0, "the value after the return");
+    expect(a.states).toEqual([ready(rows), ready([])]);
+  });
+
+  it("the store of a source", async () => {
+    const s = await setupTrpc();
+    const store = createLiveStore(s.client.source("rows", ({ api }) => api.rows.subscribe));
+    const states: unknown[] = [];
+    store.subscribe(() => states.push(store.get()));
+    await until(() => states.length === 1, "the first value");
+    await s.down();
+    await until(() => states.length === 2, "the cut");
+    await s.up();
+    await until(() => states.length === 3, "the return");
+    expect(states).toEqual([ready(rows), stale(rows), ready(rows)]);
+  });
+});
 
 describe("source()", () => {
   it("over tRPC: patches, and another account after restart()", async () => {
@@ -219,8 +313,12 @@ describe("over oRPC", () => {
     setRows((x) => [...x, { id: 2, name: "b" }]);
     await until(() => r.last()?.value?.length === 2, "the patch");
     for (const ws of wss.clients) ws.terminate();
-    await until(() => r.last()?.status === "error", "the loss");
-    expect(r.last()?.value).toHaveLength(2);
+    await until(() => r.states.at(-2)?.status === "error", "the loss, and the return");
+    const value = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+    expect(r.states.slice(2)).toEqual([
+      { status: "error", error: { message: "The connection was lost", lost: true }, value, stale: true },
+      { status: "ready", value, refreshing: false },
+    ]);
     setRows((x) => [...x, { id: 3, name: "c" }]);
     await until(() => r.last()?.value?.length === 3, "the value after the loss");
     stop();
