@@ -1,5 +1,52 @@
 # @reactivly/core
 
+## 0.8.0
+
+### Minor Changes
+
+- 4b42753: `useLive` and `createLiveStore` follow a procedure on the connection of a `createLiveClient`:
+  `useLive(feed.source("messages", ({ api }) => api.messages.subscribe, roomId))`. The input and the value are inferred,
+  with tRPC and oRPC. `feed.restart()` puts every component back to `loading`, without the value of the previous account.
+- db631de: **Breaking:** `live()` no longer sends the message of an error to the clients by default: it could hold SQL, a host name or a path. They get `"Internal error"`, and the error goes to the console of the server, once for all the subscribers. To choose what they see, give `formatError`:
+
+  ```ts
+  // the former behavior: only if no message holds a secret
+  live(fn, {
+    formatError: (error) => ({
+      message: error instanceof Error ? error.message : String(error),
+    }),
+  });
+  ```
+
+- b62c81f: `createLiveTask(source, action, { retry, onError })` runs an async action on the server at each change of a reactive read,
+  e.g. to empty an outbox at each `NOTIFY`. One run at a time, the changes meanwhile make one more, and nothing is lost
+  while the source is down. `stop()` waits for the current run. `liveStats()` counts them apart: `tasks`, `taskRuns`,
+  `taskErrors`, `taskRetries`.
+- 4b42753: `error.lost` is `true` in the `error` state that `createLiveClient` and `useLive` give when the subscription itself failed
+  or was lost. It is absent when the error comes from what the procedure reads.
+- db631de: Add `onError` to `createLiveQuery`: called once for each failed run, whatever the number of readers and also when it is retried, to log errors.
+- 2da3996: **Breaking:** `@reactivly/core/pg`: one trigger per table serves every query. `listener.table(table, { by, value })` follows any column without another migration, including a column added or renamed later, and `notifyTriggerSql` no longer has a `by` option.
+
+  Drop the triggers of 0.7, and run `notifyTriggerSql(table)` on each table.
+
+  - A write that touches the rows of a value now also re-runs the readers of `listener.table(table)`.
+  - A statement writing more than 100 rows re-runs every reader of the table.
+  - Following a `timestamptz` column no longer works: its text depends on the connection that writes.
+  - Drizzle tables of a `pgSchema` are supported. Their channel now holds the name of the schema: `chat.messages_changes`. Pass the same Drizzle table to `notifyTriggerSql` and to `listener.table`: `"messages"` alone is another channel.
+
+- c0cf5ba: `createLiveClient`, `createLiveStore` and `useLive` tell when a value may be out of date: during a cut, the last state
+  comes again with `stale: true`, until the first value received since, even the same one. The `error` state of a lost
+  subscription has it too. The new type `LiveClientState` is a `LiveState` with `stale` and `error.lost`; nothing changes in
+  what the server sends.
+
+  Code that reads `status` and `value` works as before, but `onState` is called up to twice more per cut: when it starts,
+  and when the value is back.
+
+### Patch Changes
+
+- db631de: `retry.when` and `formatError` get the error that was thrown when a live query reads another one, or a source that is down. They got an internal error of Solid around it, so `error instanceof Refused` was false.
+- 458f513: SQLite: a first read that fails after its readers left no longer counts as a failure for the next ones, which ran their queries once more for nothing.
+
 ## 0.7.0
 
 ### Minor Changes
