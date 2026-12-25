@@ -12,7 +12,7 @@ import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { createLiveClient, type LiveState } from "../src/client/index.js";
-import { live } from "../src/index.js";
+import { liveStream } from "../src/index.js";
 import { tick, until } from "./helpers/time.js";
 
 type Row = { id: number; name: string };
@@ -54,10 +54,10 @@ describe("over tRPC", () => {
         }
         const stop = new AbortController();
         stops.add(stop);
-        yield* live(rows, { signal: AbortSignal.any([signal!, stop.signal]), key: "id" });
+        yield* liveStream(rows, { signal: AbortSignal.any([signal!, stop.signal]), patch: "id" });
       }),
       me: t.procedure.subscription(async function* ({ ctx, signal }) {
-        yield* live(() => ctx.account, { signal });
+        yield* liveStream(() => ctx.account, { signal });
       }),
     });
     const { wss, url } = await listen();
@@ -140,7 +140,7 @@ describe("over oRPC", () => {
     const [rows, setRows] = createSignal<Row[]>([{ id: 1, name: "a" }]);
     const router = {
       rows: os.handler(async function* ({ signal }) {
-        yield* live(rows, { signal, key: "id" });
+        yield* liveStream(rows, { signal, patch: "id" });
       }),
     };
     const { wss, url } = await listen();

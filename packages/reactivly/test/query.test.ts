@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEffect, createMemo, createRoot, createSignal } from "@solidjs/signals";
-import { createLiveQuery, live, type LiveQueryOptions, type LiveState } from "../src/index.js";
+import { createLiveQuery, liveStream, type LiveQueryOptions, type LiveState } from "../src/index.js";
 import { settle, tick, until } from "./helpers/time.js";
 
 function collect<T>(gen: AsyncGenerator<LiveState<T>>) {
@@ -42,7 +42,7 @@ describe("createLiveQuery", () => {
     });
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(() => double(), { signal: ctrl.signal }),
+      liveStream(() => double(), { signal: ctrl.signal }),
     );
     await settle(15);
     setN(2);
@@ -57,9 +57,9 @@ describe("createLiveQuery", () => {
   it("shares one run between the readers of the same arguments", async () => {
     const { runs, query } = controlled();
     const ctrl = new AbortController();
-    const a = collect(live(() => query(1), { signal: ctrl.signal }));
-    const b = collect(live(() => query(1), { signal: ctrl.signal }));
-    const c = collect(live(() => query(2), { signal: ctrl.signal }));
+    const a = collect(liveStream(() => query(1), { signal: ctrl.signal }));
+    const b = collect(liveStream(() => query(1), { signal: ctrl.signal }));
+    const c = collect(liveStream(() => query(2), { signal: ctrl.signal }));
     await settle();
     expect(runs.map((r) => r.arg)).toEqual([1, 2]);
     for (const r of runs) r.resolve();
@@ -81,10 +81,10 @@ describe("createLiveQuery", () => {
     );
     const ctrl = new AbortController();
     const a = collect(
-      live(() => query({ min: 1, max: 5 }), { signal: ctrl.signal }),
+      liveStream(() => query({ min: 1, max: 5 }), { signal: ctrl.signal }),
     );
     const b = collect(
-      live(() => query({ max: 5, min: 1 }), { signal: ctrl.signal }),
+      liveStream(() => query({ max: 5, min: 1 }), { signal: ctrl.signal }),
     );
     await settle();
     ctrl.abort();
@@ -97,7 +97,7 @@ describe("createLiveQuery", () => {
     const { runs, setVersion, query } = controlled();
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(() => query(1), { signal: ctrl.signal }),
+      liveStream(() => query(1), { signal: ctrl.signal }),
     );
     await settle();
     runs[0]!.resolve();
@@ -128,11 +128,11 @@ describe("createLiveQuery", () => {
     const { runs, query } = controlled();
     const [arg, setArg] = createSignal(1);
     const other = collect(
-      live(() => query(3), { signal: AbortSignal.timeout(1000) }),
+      liveStream(() => query(3), { signal: AbortSignal.timeout(1000) }),
     );
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(() => query(arg()), { signal: ctrl.signal }),
+      liveStream(() => query(arg()), { signal: ctrl.signal }),
     );
     await settle();
     for (const r of runs) r.resolve();
@@ -165,7 +165,7 @@ describe("createLiveQuery", () => {
     });
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(() => query(), { signal: ctrl.signal }),
+      liveStream(() => query(), { signal: ctrl.signal }),
     );
     await settle(10);
     setN(2);
@@ -188,7 +188,7 @@ describe("createLiveQuery", () => {
     });
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(() => query(), { signal: ctrl.signal }),
+      liveStream(() => query(), { signal: ctrl.signal }),
     );
     await settle();
     ctrl.abort();
@@ -208,7 +208,7 @@ describe("createLiveQuery", () => {
       return runs;
     });
     const first = new AbortController();
-    const a = collect(live(() => query(), { signal: first.signal }));
+    const a = collect(liveStream(() => query(), { signal: first.signal }));
     await settle();
     first.abort();
     await a.done;
@@ -218,7 +218,7 @@ describe("createLiveQuery", () => {
     await settle();
     expect(runs).toBe(1);
     const second = new AbortController();
-    const b = collect(live(() => query(), { signal: second.signal }));
+    const b = collect(liveStream(() => query(), { signal: second.signal }));
     await settle();
     second.abort();
     await b.done;
@@ -237,7 +237,7 @@ describe("createLiveQuery", () => {
     });
     const ctrl = new AbortController();
     const { states, done } = collect(
-      live(
+      liveStream(
         () => createRoot(() => createMemo(() => query(10) + 1))(),
         { signal: ctrl.signal },
       ),
@@ -276,7 +276,7 @@ describe("createLiveQuery", () => {
       return ["a", "b"];
     });
     const ctrl = new AbortController();
-    const { states, done } = collect(live(() => list().length, { signal: ctrl.signal }));
+    const { states, done } = collect(liveStream(() => list().length, { signal: ctrl.signal }));
     await settle(15);
     ctrl.abort();
     await done;
@@ -299,7 +299,7 @@ describe("createLiveQuery", () => {
         { retry },
       );
       const ctrl = new AbortController();
-      const { states, done } = collect(live(() => query(), { signal: ctrl.signal }));
+      const { states, done } = collect(liveStream(() => query(), { signal: ctrl.signal }));
       return { state, setN, states, stop: () => (ctrl.abort(), done) };
     }
 
@@ -405,8 +405,8 @@ describe("createLiveQuery", () => {
     let runs = 0;
     const query = createLiveQuery(async () => (clock(), await tick(1), ++runs));
     const ctrl = new AbortController();
-    const a = collect(live(() => query(), { signal: ctrl.signal }));
-    const b = collect(live(() => query(), { signal: ctrl.signal }));
+    const a = collect(liveStream(() => query(), { signal: ctrl.signal }));
+    const b = collect(liveStream(() => query(), { signal: ctrl.signal }));
     try {
       await until(() => Math.min(a.states.length, b.states.length) >= 4);
       ctrl.abort();
@@ -421,6 +421,76 @@ describe("createLiveQuery", () => {
     } finally {
       clearInterval(timer);
     }
+  });
+
+  it("a run with the same content changes nothing for its readers, nor for a query reading it", async () => {
+    const [version, setVersion] = createSignal(0);
+    const [names, setNames] = createSignal(["a", "b"]);
+    const rows = createLiveQuery(async () => {
+      version();
+      return names().map((name) => ({ name, at: new Date(0) })); // new objects, as from a database
+    });
+    let outer = 0;
+    const count = createLiveQuery(async () => {
+      outer++;
+      return rows()?.length;
+    });
+    const ctrl = new AbortController();
+    const a = collect(liveStream(() => rows(), { signal: ctrl.signal }));
+    const b = collect(liveStream(() => count(), { signal: ctrl.signal }));
+    await settle(5);
+    const sent = a.states.length;
+    const runs = outer;
+    for (let v = 1; v <= 3; v++) {
+      setVersion(v);
+      await settle();
+    }
+    expect(a.states).toHaveLength(sent);
+    expect(outer).toBe(runs);
+    setNames(["a", "c"]);
+    await settle();
+    ctrl.abort();
+    await Promise.all([a.done, b.done]);
+    expect(a.states).toHaveLength(sent + 1);
+    expect(a.states.at(-1)).toEqual(ready(["a", "c"].map((name) => ({ name, at: new Date(0) }))));
+    expect(outer).toBe(runs + 1);
+  });
+
+  it("a result that cannot be compared is a new one", async () => {
+    const [id, setId] = createSignal(1);
+    const query = createLiveQuery(async () => {
+      const current = id();
+      return {
+        get detail(): string {
+          throw new Error("unused");
+        },
+        id: current,
+      };
+    });
+    const ctrl = new AbortController();
+    const { states, done } = collect(liveStream(() => query()?.id, { signal: ctrl.signal }));
+    await settle();
+    setId(2);
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states.at(-1)).toEqual(ready(2));
+  });
+
+  it("an object changed in place is still sent, even though it equals itself", async () => {
+    const player = { x: 0 };
+    const [version, setVersion] = createSignal(0);
+    const players = createLiveQuery(() => (version(), [player]));
+    const ctrl = new AbortController();
+    const { states, done } = collect(liveStream(() => players(), { signal: ctrl.signal }));
+    await settle();
+    const sent = states.length;
+    player.x = 1;
+    setVersion(1);
+    await settle();
+    ctrl.abort();
+    await done;
+    expect(states).toHaveLength(sent + 1);
   });
 
   it("must be declared outside any root", () => {

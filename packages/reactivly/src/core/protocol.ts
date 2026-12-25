@@ -15,44 +15,77 @@ export type LiveState<T> =
 /** The key of a row in a patched list: a string or a number, as JSON keeps it. */
 export type LiveKey = string | number;
 
-/** The rows of a list type. */
-export type LiveRow<T> = NonNullable<T> extends readonly (infer R)[] ? R : never;
-
-/** The properties of a row that can key a patched list. */
-export type LiveKeyOf<T> = Extract<keyof LiveRow<T>, string>;
-
 /**
- * What changed inside a row: its key, the properties to set (each with its whole new value,
- * nested data included), and the names of the properties to delete.
+ * The changes from the value the client has to the new one, as a tree that follows the shape of the
+ * value: a patch of an object or of a list, with the patches of what they hold. `{}` changes nothing.
  */
-export type LiveRowChange<Row> = [key: LiveKey, set: Partial<Row>, unset?: string[]];
+export type LivePatch = LiveObjectPatch | LiveListPatch;
+
+/** The changes of an object, by property. The three parts never name the same property. */
+export interface LiveObjectPatch {
+  key?: undefined;
+  /** Properties to set, each with its whole new value. */
+  set?: Record<string, unknown>;
+  /** Names of the properties to delete. */
+  unset?: string[];
+  /** Properties holding an object or a list that changed inside. */
+  in?: Record<string, LivePatch>;
+}
 
 /**
- * The changes from the list the client has to the new one. Rows are found by `row[key]`.
+ * The changes of a list. Rows are found by `row[key]`.
  *
- * Applied in this order: drop `removed`, replace `updated` and edit `changed` in place, then either rebuild the
- * list in `order` (when kept rows moved), or insert `added` at their indexes, in ascending order.
+ * Applied in this order: drop `removed`, replace `updated` and patch `in` in place, then either rebuild
+ * the list in `order` (when kept rows moved), or insert `added` at their indexes, in ascending order.
  */
-export interface LivePatch<Row> {
+export interface LiveListPatch {
   /** The property holding each row's key. */
   key: string;
   /** Keys of the rows that are gone. */
   removed?: LiveKey[];
-  /** Rows whose content changed, with the same key. */
-  updated?: Row[];
-  /** Rows of which only some properties changed. Only with the `partial` option of `live`. */
-  changed?: LiveRowChange<Row>[];
+  /** Rows to replace, with the same key. */
+  updated?: unknown[];
+  /** Rows that changed inside, by key. */
+  in?: [key: LiveKey, patch: LivePatch][];
   /** New rows, with their index in the new list, by ascending index. */
-  added?: [index: number, row: Row][];
+  added?: [index: number, row: unknown][];
   /** Only when kept rows changed order: the keys of the whole new list. */
   order?: LiveKey[];
 }
 
 /**
- * What `live(fn, { key })` emits: a {@link LiveState}, or a patch of the list the client
+ * What `live(fn, { patch })` emits: a {@link LiveState}, or a patch of the value the client
  * already has. Turn it back into a `LiveState` with `applyLiveUpdate` from
  * `@reactivly/core/client`.
  */
-export type LiveUpdate<T> =
-  | LiveState<T>
-  | { status: "patch"; patch: LivePatch<LiveRow<T>>; refreshing: boolean };
+export type LiveUpdate<T> = LiveState<T> | { status: "patch"; patch: LivePatch; refreshing: boolean };
+
+/** What is sent and compared as one value, never followed inside. */
+type Leaf = string | number | bigint | boolean | symbol | null | undefined | Date | ((...args: never[]) => unknown);
+
+/** The properties of a row that may key its list. */
+type RowKey<Row> = { [K in keyof Row & string]-?: Row[K] extends LiveKey ? K : never }[keyof Row & string];
+
+/** The object, or the rows of the list, held by a property. Shallow: recursive types would never end. */
+type Holds<T> = Exclude<T, Leaf> extends infer U
+  ? [U] extends [never]
+    ? never
+    : U extends readonly (infer Row)[]
+      ? Exclude<Row, Leaf>
+      : U
+  : never;
+
+type ObjectKeys<T> = { [K in keyof T as [Holds<T[K]>] extends [never] ? never : K]?: LivePatchKeys<T[K]> };
+
+type KeysIn<T> = [T] extends [never]
+  ? never
+  : T extends readonly (infer Row)[]
+    ? RowKey<Exclude<Row, Leaf>> | { key: RowKey<Exclude<Row, Leaf>>; rows?: ObjectKeys<Exclude<Row, Leaf>> }
+    : ObjectKeys<T>;
+
+/**
+ * How to recognize the rows of the lists in a value of type `T`, in the shape of `T`: the name of
+ * the property that keys the rows, for a list; the same for its properties, for an object.
+ * `{ key, rows }` also gives the keys of the lists inside the rows.
+ */
+export type LivePatchKeys<T> = 0 extends 1 & T ? string | object : KeysIn<Exclude<T, Leaf>>;

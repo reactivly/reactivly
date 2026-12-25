@@ -1,6 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useSubscription } from "@trpc/tanstack-react-query";
-import { useLiveState } from "@reactivly/core/react";
+import { useLive } from "@reactivly/core/react";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
 import { trpc, transport } from "./trpc.ts";
@@ -28,36 +27,36 @@ export function App() {
 }
 
 function Counter() {
-  const counter = useSubscription(trpc.counter.subscriptionOptions());
+  const counter = useLive(trpc.counter.subscriptionOptions());
   const increment = useMutation(trpc.increment.mutationOptions());
   return (
     <section>
       <h2>Global counter</h2>
-      <Live state={counter.data}>{(n) => <b>{n}</b>}</Live>{" "}
+      <Live state={counter}>{(n) => <b>{n}</b>}</Live>{" "}
       <button onClick={() => increment.mutate({ by: 1 })}>+1</button>
     </section>
   );
 }
 
 function File() {
-  const file = useSubscription(trpc.file.subscriptionOptions());
+  const file = useLive(trpc.file.subscriptionOptions());
   return (
     <section>
       <h2>examples/shared/data.txt</h2>
-      <Live state={file.data}>{(text) => <code>{text}</code>}</Live>
+      <Live state={file}>{(text) => <code>{text}</code>}</Live>
     </section>
   );
 }
 
 function User() {
-  const user = useSubscription(trpc.user.subscriptionOptions());
+  const user = useLive(trpc.user.subscriptionOptions());
   const login = useMutation(trpc.login.mutationOptions());
   const logout = useMutation(trpc.logout.mutationOptions());
   const name = useRef<HTMLInputElement>(null);
   return (
     <section>
       <h2>Session user</h2>
-      <Live state={user.data}>
+      <Live state={user}>
         {(u) =>
           u ? (
             <>
@@ -80,13 +79,10 @@ function User() {
   );
 }
 
-type Post = { id: number; name: string };
-
 function Posts() {
-  // Sent as patches: useLiveState applies each one, in order, to the list it has.
-  const [posts, onPosts] = useLiveState<Post[]>();
-  useSubscription(trpc.posts.subscriptionOptions(undefined, { onData: onPosts }));
-  const count = useSubscription(trpc.itemCount.subscriptionOptions());
+  // Sent as patches: useLive applies them, nothing changes here.
+  const posts = useLive(trpc.posts.subscriptionOptions());
+  const count = useLive(trpc.itemCount.subscriptionOptions());
   const setMinLength = useMutation(trpc.setMinLength.mutationOptions());
   const addPost = useMutation(trpc.addPost.mutationOptions());
   const deletePost = useMutation(trpc.deletePost.mutationOptions());
@@ -94,7 +90,7 @@ function Posts() {
   return (
     <section>
       <h2>
-        Posts (Postgres) — <Live state={count.data}>{(n) => <>{n} in total</>}</Live>
+        Posts (Postgres) — <Live state={count}>{(n) => <>{n} in total</>}</Live>
       </h2>
       <form
         onSubmit={(e) => {

@@ -9,7 +9,7 @@ watching a value that depends on it receives the new value. You never write inva
 
 ![instant updates](https://raw.githubusercontent.com/reactivly/reactivly/main/reactivly.gif "Reactivly")
 
-- **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `yield* live(fn, { signal })`.
+- **No new transport.** You keep your tRPC or oRPC setup, over WebSocket or SSE; a live procedure is `subscription(live(fn))`.
 - **No new reactive model.** Solid's primitives, used as they are: async, cancellation, pending state and keyed reconciliation come from Solid.
 - **Global or per connection, by where you declare it.** Module level is shared by every client; inside a connection's `createRoot` it belongs to that client.
 - **External sources.** Postgres tables (LISTEN/NOTIFY), SQLite tables and files, only watched while someone reads them.
@@ -87,12 +87,8 @@ export function createContext({ res }: CreateWSSContextFnOptions) {
 const t = initTRPC.context<typeof createContext>().create();
 
 export const router = t.router({
-  counter: t.procedure.subscription(async function* ({ signal }) {
-    yield* live(counter, { signal });
-  }),
-  posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-    yield* live(ctx.session.posts, { signal });
-  }),
+  counter: t.procedure.subscription(live(counter)),
+  posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
   increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
 });
 ```
@@ -106,9 +102,7 @@ import { live } from "@reactivly/core";
 
 const base = os.$context<{ session: Session }>();
 const router = {
-  posts: base.handler(async function* ({ context, signal }) {
-    yield* live(context.session.posts, { signal });
-  }),
+  posts: base.handler(live(({ context }) => context.session.posts)),
 };
 
 const handler = new RPCHandler(router);
@@ -154,8 +148,21 @@ type LiveState<T> =
   | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
 ```
 
-Use your transport's client as usual: `useSubscription` with `@trpc/tanstack-react-query`, or
-`experimental_liveOptions` with `@orpc/tanstack-query`. See the [examples](examples).
+In React, `useLive` follows any `live()` procedure and returns its `LiveState`:
+
+```tsx
+import { useLive } from "@reactivly/core/react";
+
+const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>, inferred
+
+const posts = useLive({                                  // oRPC
+  queryKey: orpc.posts.experimental_liveKey(),
+  subscribe: ({ signal }) => client.posts(undefined, { signal }),
+});
+```
+
+The component does not change when the server starts sending [patches](#large-values-send-patches), and a
+subscription that ends starts again. Anywhere else, use your transport's client as usual. See the [examples](examples).
 
 #### One connection for the page
 
@@ -184,25 +191,26 @@ tRPC resumes what a network cut interrupted, but not a subscription the server r
 this does, on the same connection. When the server reads the token as the connection opens, as here,
 an expired one is only replaced by a new connection: call `feed.restart()`. In React: `useEffect(() => feed.follow(start, setState), [])`.
 
-#### Large lists: send patches
+#### Large values: send patches
 
-Give `live` the key of the rows and a list is sent whole once, then as patches of what the client
-already has (rows added, updated, removed, and the order when rows moved):
+With `patch`, a value is sent whole once, then only what changed in it:
 
 ```ts
-posts: t.procedure.subscription(async function* ({ ctx, signal }) {
-  yield* live(ctx.session.posts, { signal, key: "id" });
-}),
+// objects only
+settings: t.procedure.subscription(live(({ ctx }) => ctx.session.settings, { patch: true })),
+// a list, whose rows have an `id`
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts, { patch: "id" })),
+// lists in an object
+room: t.procedure.subscription(live(({ ctx }) => ctx.session.room, { patch: { messages: "id", members: "userId" } })),
 ```
 
-The client applies them with `@reactivly/core/client` (any runtime) or `@reactivly/core/react`:
+- **Objects need nothing**: they are compared property by property, at any depth. When `room.owner.online` changes,
+  only that is sent.
+- **A list needs the property that identifies its rows**, at its place in the value. Rows added, removed, moved, or
+  changed inside are then sent one by one. TypeScript only accepts the lists and the properties that exist.
+- A list you do not name is sent whole when it changes. That costs bytes, never a wrong value.
 
-```tsx
-import { useLiveState } from "@reactivly/core/react";
-
-const [posts, onPosts] = useLiveState<Post[]>();            // LiveState<Post[]> | undefined
-useSubscription(trpc.posts.subscriptionOptions(undefined, { onData: onPosts }));
-```
+In React, `useLive` applies them: nothing to change. Without it, apply each update with `@reactivly/core/client` (any runtime):
 
 ```ts
 // oRPC + TanStack Query: a streamed query reduces every update
@@ -222,30 +230,28 @@ useQuery({
 
 Each update must be applied, in order: take them from the subscription's `onData` or the stream,
 never from a "latest value" (`useSubscription().data`, `experimental_liveOptions`), which can skip
-one between two renders. On 1,000 rows, a change of a few rows sends a few hundred bytes instead
+one between two renders. On 1,000 rows, a change of one row sends about 130 bytes instead
 of 245 KB ([bench](bench/README.md#patches)).
 
-To turn on `key` for a procedure that clients already use, ship the clients that apply updates first:
-a client that reads whole states only shows the first list, then breaks on the first patch.
+To turn on `patch` for a procedure that clients already use, ship the clients first, with the same version of
+`@reactivly/core`: an older one ignores some changes without an error, or breaks on the first patch.
 
-#### Rows that change often and little
+##### A list in the rows of a list
 
-With `partial: true`, a row sends only the properties that changed, not the whole row: for
-positions, counters, statuses.
+`"id"` is short for `{ key: "id" }`. The long form has room for the lists inside each row, in `rows`:
 
 ```ts
-yield* live(() => players(), { signal, key: "id", partial: true });
-// { status: "patch", patch: { key: "id", changed: [["42", { x: 12 }]] }, refreshing: false }
+board: t.procedure.subscription(
+  live(({ ctx }) => ctx.session.board, { patch: { columns: { key: "id", rows: { cards: "id" } } } })
+),
 ```
 
-When all 100 players of a list move (2 properties of 8), an update takes 4 KB, against 11 KB for the
-whole list, which `key` alone sends then. The client code is the same, but clients must run
-`@reactivly/core` 0.5 or later: 0.4 ignores these changes, without an error. Ship them first.
+With `{ columns: "id" }`, a change in a card sends all the cards of its column. Worth it when the inner lists are long.
 
 #### A view per subscriber
 
 Each connection can watch its own view of a shared list: filter it in the connection's root, and
-serve the view with `key`.
+serve the view with `patch`.
 
 ```ts
 // state shared by every client
@@ -260,24 +266,31 @@ export const createSession = (me: string) =>
   });
 
 // procedure
-yield* live(() => ctx.session.others(), { signal, key: "id" });
+others: t.procedure.subscription(live(({ ctx }) => ctx.session.others, { patch: "id" })),
 ```
 
 A change of a shared row sends each client a patch of its own view. A change that leaves a view
-as it was (a row it filters out) sends that client nothing: with `key`, a value with the same
+as it was (a row it filters out) sends that client nothing: with `patch`, a value with the same
 content as what the client already has is not sent again, even as a new array.
 
 ## API
 
 ### `live(fn, options?)` — `@reactivly/core`
 
-Turns a reactive read into an `AsyncGenerator<LiveState<T>>`.
+A live procedure: pass it to tRPC's `subscription` or oRPC's `handler`. It sends the `LiveState<T>` of a reactive read,
+then again each time the read changes.
 
-- `fn`: any Solid read — an accessor (`counter`), a memo, a live query read (`() => postsByLength(minLength())`), or a function returning a store or projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
-- `options.signal`: the transport's `AbortSignal`. When it aborts, or when the consumer stops iterating, everything created for the subscription is disposed and in-flight async work is cancelled.
+```ts
+counter: t.procedure.subscription(live(counter)),
+posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
+byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsByLength(input))),
+```
+
+- `fn` gets what the transport calls the procedure with (`{ ctx, input }` in tRPC, `{ context, input }` in oRPC), and returns a value or an accessor: `ctx.session.posts` and `ctx.session.posts()` are the same. It runs again at each change, so it only reads: no side effect.
+- It can read anything reactive: an accessor (`counter`), a memo, a live query (`postsByLength(minLength())`), a store or a projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
+- The subscription ends with the client's: everything created for it is disposed and in-flight async work is cancelled.
 - `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
-- `options.key`: for a list of objects, the property that keys each row (a string or a number, unique in the list). The generator then yields `LiveUpdate<T>`: a `LiveState<T>`, or a patch (below). Without `key`, nothing changes.
-- `options.partial`: with `key`, sends only the properties that changed in a row (`changed`, below). Off by default. Clients need `@reactivly/core` 0.5 or later.
+- `options.patch`: sends `LiveUpdate<T>`s: a whole `LiveState<T>` first, then patches (below). `true` for a value without a list to follow; the name of the key (a string or a number, unique in the list) for a list; an object with the shape of the value for the lists it holds; `{ key, rows }` for lists inside the rows of a list. Without `patch`, whole states only.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
 transport waits for its client: tRPC over SSE does. **Over WebSocket, neither tRPC nor oRPC waits**: every state is
@@ -287,37 +300,65 @@ sent, and what a stuck client does not read piles up in the server's memory. Cut
 Identical consecutive states are not sent twice. An error keeps the stream open: it recovers on the next change of a
 dependency.
 
-#### Patches (`key`)
+#### Around a subscription: `liveStream(fn, options?)`
+
+`live(fn)` serves `liveStream`, an `AsyncGenerator` of the same states. Use it to do something before or after the
+subscription, or outside of a procedure. It takes the options of `live`, and `signal`: do not forget it, or the
+subscription may outlive its client.
+
+```ts
+messages: t.procedure.subscription(async function* ({ ctx, signal }) {
+  const room = await join(ctx.user);
+  try {
+    yield* liveStream(() => room.messages(), { signal });
+  } finally {
+    room.leave();
+  }
+}),
+```
+
+#### Patches (`patch`)
+
+What goes on the wire. `useLive`, `createLiveClient` and `applyLiveUpdate` read it for you.
 
 ```ts
 type LiveUpdate<T> =
   | LiveState<T>
-  | { status: "patch"; patch: LivePatch<Row>; refreshing: boolean };   // Row: an element of T
+  | { status: "patch"; patch: LivePatch; refreshing: boolean };
 
-interface LivePatch<Row> {
-  key: string;                          // the property holding each row's key
-  removed?: (string | number)[];        // keys of the rows that are gone
-  updated?: Row[];                      // rows whose content changed (found by key)
-  changed?: [key: string | number, set: Partial<Row>, unset?: string[]][];   // only with `partial`
-  added?: [index: number, row: Row][];  // new rows, with their index in the new list, ascending
-  order?: (string | number)[];          // only when kept rows moved: the keys of the whole list
+type LivePatch = LiveObjectPatch | LiveListPatch;       // a tree, in the shape of the value
+
+interface LiveObjectPatch {
+  set?: Record<string, unknown>;                        // properties to set, each with its whole new value
+  unset?: string[];                                     // properties to delete
+  in?: Record<string, LivePatch>;                       // properties that changed inside
+}
+
+interface LiveListPatch {
+  key: string;                                          // the property holding each row's key
+  removed?: (string | number)[];                        // keys of the rows that are gone
+  updated?: unknown[];                                  // rows to replace (found by key)
+  in?: [key: string | number, patch: LivePatch][];      // rows that changed inside
+  added?: [index: number, row: unknown][];              // new rows, with their index in the new list, ascending
+  order?: (string | number)[];                          // only when kept rows moved: the keys of the whole list
 }
 ```
 
 - A patch applies to the last value the client received (from a `ready` state, or the value kept by an `error`). It is computed against what was actually sent to this subscriber, so states skipped for a slow consumer do not matter.
-- Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full list), any value that is not a list of objects with unique string or number keys, and a patch that would carry as many rows as the list (every row new or changed, an empty list; with `partial`, as many properties as the list). Loading and error states are sent as they are.
-- Rows are compared by content (plain objects, arrays, dates), against a copy of what was sent: a row mutated in place is still seen as changed. It works the same for a keyed `createProjection` and for rows read again from a database (a live query). Cost: a few ms per update of 1,000 rows (copy and comparison).
-- A list with the same content as what the client has is not sent again (a new array from a filter, a query re-run with the same rows). An empty patch is sent only when `refreshing` changes, or to leave an error state.
-- `changed` (with `partial`): the properties to set in the row, then the names of those to delete. A nested object or array that changed is sent whole. A property set to `undefined` counts as deleted, as in JSON. A row of which nearly every property changed goes in `updated`.
+- Sent whole instead: the first value of every subscription (so a reconnection, or a new subscriber, starts from a full value), and any object or list, at its place in the patch, whose patch would carry as many values as itself. Loading and error states are sent as they are.
+- A list whose rows do not all have a unique string or number under the key you gave is sent whole when it changes, with a warning in the console (once, not in production).
+- Values are compared by content (plain objects, arrays, dates), against a copy of what was sent: an object mutated in place is still seen as changed. It works the same for a `createProjection` and for rows read again from a database (a live query). Cost: about 1 to 2 ms per update of 1,000 rows (copy and comparison).
+- A value with the same content as what the client has is not sent again (a new array from a filter, a query re-run with the same rows). An empty patch, `{}`, is sent only when `refreshing` changes, or to leave an error state.
+- A property set to `undefined` counts as deleted, as in JSON. A text that changed is sent whole.
 - Plain JSON: works over tRPC and oRPC, WebSocket and SSE.
 
-### `applyLiveUpdate(prev, update)`, `applyPatch(list, patch)`, `liveStates(updates)` — `@reactivly/core/client`
+### `applyLiveUpdate(prev, update)`, `applyPatch(value, patch)`, `liveStates(updates)` — `@reactivly/core/client`
 
 The client side of patches, for any runtime and transport, with no dependency (not even Solid).
 
-- `applyLiveUpdate(prev, update)`: the next `LiveState`, a reducer for `LiveUpdate`s. Never mutates `prev`; unchanged rows keep their reference. Throws on a patch without a list to apply it to (a protocol error).
+- `applyLiveUpdate(prev, update)`: the next `LiveState`, a reducer for `LiveUpdate`s. Never mutates `prev`; what did not change keeps its reference, at any depth, so `memo` works. Throws on a patch without a value to apply it to (a protocol error).
 - `liveStates(updates)`: turns an `AsyncIterable` of updates (an oRPC stream) into an async generator of `LiveState`s.
-- `applyPatch(list, patch)`: applies one `LivePatch` to a list.
+- `applyPatch(value, patch)`: applies one `LivePatch` to an object or a list.
 - The protocol types (`LiveState`, `LiveUpdate`, `LivePatch`…) are exported too.
 
 ### `createLiveClient(options)` — `@reactivly/core/client`
@@ -347,7 +388,28 @@ createLiveClient({
 });
 ```
 
+### `createLiveStore(source, options?)` — `@reactivly/core/client`
+
+One live subscription as a store, for a UI framework without a binding here: `get()` returns the `LiveState`,
+`subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
+subscribed to while there is a listener. `source` and `retry` are those of `useLive`.
+
+### `useLive(source, options?)` — `@reactivly/core/react`
+
+The `LiveState` of a `live()` procedure, patches applied. Needs `react` 18 or 19.
+
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called.
+- `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
+- `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
+- `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
+- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`. Meanwhile, the state is an `error` with the last value.
+- Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
+- It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
+
 ### `useLiveState()` — `@reactivly/core/react`
+
+What `useLive` does with patches, for a subscription you start yourself.
+
 
 `const [state, onData] = useLiveState<T>()`: `state` is the `LiveState<T>` (or `undefined` before the first update),
 `onData` applies one update; pass it as the subscription's `onData`. Updates are applied in order with `useReducer`,
@@ -363,6 +425,8 @@ A query shared by every reader, declared **at module level** and read like a sig
 - **A run is never dropped for a newer one.** It publishes its result, then the changes that arrived meanwhile make one more run. Readers always get values, at the pace the database allows, with at most one run in flight per query: no debounce to tune.
 - A query runs while someone reads it, and is released after its last reader leaves.
 - It can read a file (`watchFile`), an async memo or another live query: it waits for their first value. An `async` function is then called twice, the first time up to that read.
+- A run with the same content as the previous one changes nothing for the readers: they keep the previous objects.
+- **Do not change a result in place**: all its readers share it, and the next run is compared with it. If you change a row in the result, then return new objects with that same change, the run looks like it changed nothing and clients keep the old row. Change the source, or a copy.
 - When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
@@ -613,9 +677,9 @@ Everything else is plain Solid:
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
-| Large list, few rows change at a time | `live(fn, { signal, key: "id" })`, applied with `@reactivly/core/client` or `/react` |
-| Rows change often and little (positions, counters) | `live(fn, { signal, key: "id", partial: true })` |
-| Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `key`: only the views that change are sent |
+| Large list, few rows change at a time | `live(fn, { patch: "id" })`, applied by `useLive` or `@reactivly/core/client` |
+| Large object, or lists in an object | `live(fn, { patch: true })`, `live(fn, { patch: { messages: "id" } })` |
+| Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `patch`: only the views that change are sent |
 | Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |

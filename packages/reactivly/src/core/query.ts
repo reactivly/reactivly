@@ -9,8 +9,9 @@ import {
   runWithOwner,
   untrack,
 } from "@solidjs/signals";
+import { sameResult } from "./patch.js";
 import { counters } from "./stats.js";
-import { insideLive, reportWaiting, withWaiting } from "./waiting.js";
+import { insideLive, markLiveQuery, reportWaiting, withWaiting } from "./waiting.js";
 
 /** What a live query can take as arguments: values compared by content. */
 export type LiveQueryKey =
@@ -71,7 +72,9 @@ interface Member<T> {
  *   return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
  * });
  * // in a session
- * yield* live(() => postsByLength(minLength()), { signal });
+ * const posts = () => postsByLength(minLength());
+ * // in the router
+ * posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
  * ```
  *
  * Each value of the arguments is one query, run while someone reads it and shared by all its
@@ -223,6 +226,9 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
             .then(
               (value) => {
                 failures = 0;
+                // Same content (a write that changes nothing here): the previous value keeps its
+                // reference, so no reader sees a change. Compared once, for all of them.
+                if (last && sameResult(last.current, value)) value = last.current as Awaited<T>;
                 last = { current: value };
                 if (!sourceDown) publish({ status: "ready", value });
               },
@@ -300,7 +306,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
       }),
     ) as Member<T>;
 
-  return (...args: A): T => {
+  return markLiveQuery((...args: A): T => {
     const key = keyOf(args);
     let member = members.get(key);
     if (!member) {
@@ -308,7 +314,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
       members.set(key, member);
     }
     return member.read();
-  };
+  });
 }
 
 /** A stable key: arguments are compared by content, objects whatever their key order. */

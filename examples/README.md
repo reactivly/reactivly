@@ -6,9 +6,9 @@ The same server state, served by two RPC libraries, each over **WebSocket and SS
 |---|---|
 | [`shared`](shared) | The state, written with Solid primitives only: a global counter, a watched file, a Postgres table, and a per-client session (user, filtered posts) kept by `createSessions`. Also a throwaway Postgres for development, and the session-cookie helpers. |
 | [`trpc`](trpc) | tRPC v11 + React (`@trpc/tanstack-react-query`). WebSocket (`wsLink`) or SSE (`httpSubscriptionLink`, mutations over `httpBatchLink`). |
-| [`orpc`](orpc) | oRPC + React (`@orpc/tanstack-query`, `experimental_liveOptions`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`). |
+| [`orpc`](orpc) | oRPC + React (`@orpc/tanstack-query`, `useLive`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`). |
 
-The routers only differ by their RPC library's API: every live procedure is `yield* live(…, { signal })`.
+The routers only differ by their RPC library's API: every live procedure is `live(…)`.
 Each server listens on one port for both transports; the page picks one with `?transport=ws` (default) or
 `?transport=sse`, and links to the other.
 
@@ -41,9 +41,8 @@ Each command builds `@reactivly/core`, then starts the database, the server and 
 The counter, the file and the posts table are shared by every client; the user and the min-length filter
 belong to the session. Edit `examples/shared/data.txt` to see it pushed.
 
-The posts are served with `live(…, { key: "id" })`: the list is sent whole once, then as patches. The tRPC page
-applies them with `useLiveState` (`@reactivly/core/react`) in `onData`; the oRPC page with TanStack Query's
-`experimental_streamedQuery` and `applyLiveUpdate` (`@reactivly/core/client`) as reducer.
+The posts are served with `live(…, { patch: "id" })`: the list is sent whole once, then as patches. Both
+pages follow every procedure with `useLive` (`@reactivly/core/react`), which applies them.
 
 ## End-to-end checks
 
