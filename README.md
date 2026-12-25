@@ -625,7 +625,7 @@ One dedicated connection, shared by every channel. A channel is `LISTEN`ed only 
 
 ```ts
 const listener = createPgListener({ connectionString });  // or { client: () => new pg.Client(…) } (not a pooled one)
-const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
+const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table, or a name
 const raw$ = listener.channel("jobs");  // Accessor<number>: goes up at each notification on any channel
 await listener.close();
 ```
@@ -635,9 +635,10 @@ before. A change means "read your data again", not that a notification arrived.
 
 The table needs a trigger to tell what is written. `notifyTriggerSql(table)` returns its SQL: run it once per table, in a
 migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
-`channelFor(table)` gives the channel name, `<table>_changes`. A Drizzle table of a `pgSchema("chat")` works too: its
-channel is `chat.<table>_changes`. Name the table the same way in the migration and in `listener.table()`: with the
-Drizzle table on one side and `"messages"` on the other, the channels differ, and the writes are missed without an error.
+`channelFor(table)` gives the channel name, `<table>_changes`. A table of a schema is `"chat.messages"`, or a
+Drizzle table of `pgSchema("chat")`: its channel is `chat.<table>_changes`. Give the schema both in the migration and in
+`listener.table()`, or in neither: `"chat.messages"` and `"messages"` are two channels, and the writes would be missed
+without an error.
 
 #### Only the rows of one user, or one room
 
@@ -675,6 +676,23 @@ A connection can also die without a word (network cut, firewall dropping idle co
 database without writes. While something is read, the listener sends a `SELECT 1` every 30 s: without an answer in
 10 s, the connection is lost and replaced as above, so a dead one is noticed within about 40 s.
 `heartbeat: { interval, timeout }` changes these, `heartbeat: false` turns the check off.
+
+#### With Kysely
+
+Give the name of the table: the accessor returns it, typed, for `selectFrom`. SQLite and MySQL listeners take a name too.
+
+```ts
+await pool.query(notifyTriggerSql("messages")); // once, in a migration
+
+const inbox = createLiveQuery(async (user: string) => {
+  const table = listener.table("messages", { by: "owner_id", value: user })();
+  return db.selectFrom(table).selectAll().where("owner_id", "=", user).execute();
+});
+```
+
+- A table of a PostgreSQL schema has the same name on both sides: `"chat.messages"`.
+- With the `CamelCasePlugin`, Reactivly takes the names of the database: `listener.table("user_notes", { by: "owner_id", … })`, then `db.selectFrom("userNotes")`.
+- The name given to `by` is not checked: with a wrong one, the query is not re-run.
 
 ### `watchFile(path, options?)` — `@reactivly/core/fs`
 

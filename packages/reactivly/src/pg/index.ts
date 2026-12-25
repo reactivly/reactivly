@@ -68,7 +68,8 @@ export { channelFor, notifyTriggerSql };
 
 export interface PgListener {
   /**
-   * The table, as a lazy Solid accessor that changes on every notification.
+   * The table, as a lazy Solid accessor that changes on every notification: a Drizzle table, or a
+   * name, `"table"` or `"schema.table"` (as in Kysely).
    * Reading it inside a memo re-runs the memo when the table changes:
    *
    * ```ts
