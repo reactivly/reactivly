@@ -1,5 +1,6 @@
 import type { Accessor } from "@solidjs/signals";
 import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
+import { createCounters } from "../shared/counters.js";
 import { heartbeatDelays, inTime, NoAnswer, type HeartbeatOptions } from "../shared/heartbeat.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
@@ -358,13 +359,8 @@ function binlogListener(config: MysqlBinlogConfig): MysqlListener {
 function triggersListener(config: MysqlTriggersConfig): MysqlListener {
   const { query, interval = 500, batch = 10 } = config;
   const timeout = heartbeatDelays(config.heartbeat)?.timeout;
-  /** Last counter sum seen per table. */
-  const seen = new Map<string, string>();
   let poll: ReturnType<typeof setInterval> | undefined;
   let checking = false;
-  let generation = 0;
-  /** A check failed: the readers have the error, the next successful check re-runs them. */
-  let failed = false;
   /** Reads given up on, whose `query` still holds a connection: they space out the next checks. */
   let abandoned = 0;
   let pausedUntil = 0;
@@ -392,53 +388,19 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
     })) as { tbl: string; version: unknown }[];
     answers++;
     pausedUntil = 0;
-    const versions = new Map(rows.map((row) => [row.tbl, String(row.version)]));
-    for (const table of tables)
-      if (!versions.has(table))
-        throw new Error(`No change triggers on "${table}": run changesTriggerSql("${table}") once, in a migration`);
-    return versions;
+    return rows;
   };
 
   const check = async () => {
-    const tables = channels.active();
-    if (checking || tables.length === 0) return;
-    if (paused()) return;
+    if (checking || paused() || channels.active().length === 0) return;
     checking = true;
-    const run = generation;
-    try {
-      const versions = await readCounters(tables);
-      if (run !== generation) return;
-      if (failed) {
-        // Changes made while failing were not seen: new baselines, and every reader re-runs.
-        for (const table of tables) seen.set(table, versions.get(table)!);
-        // A table read since this check began has no baseline yet: recover on a later check.
-        if (channels.active().some((table) => !seen.has(table))) return;
-        failed = false;
-        return channels.recover();
-      }
-      for (const table of tables) {
-        if (!seen.has(table)) continue; // its baseline is still being read
-        const version = versions.get(table)!;
-        if (seen.get(table) !== version) {
-          seen.set(table, version);
-          channels.notify(table);
-        }
-      }
-    } catch (err) {
-      if (run !== generation) return; // a check of readers that left
-      failed = true;
-      channels.fail(err);
-    } finally {
-      checking = false;
-    }
+    await counters.checking(counters.compare).finally(() => (checking = false));
   };
 
   const stopPolling = () => {
-    generation++;
     clearInterval(poll);
     poll = undefined;
-    seen.clear();
-    failed = false;
+    counters.reset();
   };
 
   const channels = createChannels(
@@ -448,26 +410,19 @@ function triggersListener(config: MysqlTriggersConfig): MysqlListener {
           poll = setInterval(() => void check(), interval);
           (poll as { unref?: () => void }).unref?.();
         }
-        // Baseline: changes from now on, not those made before the first reader.
-        const run = generation;
-        let version: string;
-        try {
+        await counters.starting(async () => {
           if (paused()) throw new NoAnswer(noAnswer); // readers that come and go must not add reads
-          version = (await readCounters([table])).get(table)!;
-        } catch (err) {
-          // The polling retries; its first success re-runs this reader (if it is still there).
-          if (run === generation) failed = true;
-          throw err;
-        }
-        if (run === generation && channels.active().includes(table)) seen.set(table, version);
+          await counters.baseline(table);
+        });
       },
       stop(table) {
-        seen.delete(table);
+        counters.forget(table);
         if (channels.active().length === 0) stopPolling();
       },
     },
     { batch }
   );
+  const counters = createCounters(channels, readCounters);
 
   return {
     table: (table) => tableAccessor(table, channels.channel(tableName(table))),

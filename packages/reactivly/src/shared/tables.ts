@@ -15,6 +15,14 @@ export function tableName(table: TableRef): string {
   return name;
 }
 
+const drizzleSchema = Symbol.for("drizzle:Schema");
+
+/** The schema of a Drizzle table declared in one (`pgSchema("chat").table(…)`). */
+export function tableSchema(table: TableRef): string | undefined {
+  const schema = typeof table === "string" ? undefined : (table as Record<symbol, unknown>)[drizzleSchema];
+  return typeof schema === "string" ? schema : undefined;
+}
+
 /** SQL identifier and string literal quoting, valid for PostgreSQL and SQLite. */
 export const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 export const quoteLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;

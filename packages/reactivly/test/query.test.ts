@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEffect, createMemo, createRoot, createSignal } from "@solidjs/signals";
-import { createLiveQuery, liveStream, type LiveQueryOptions, type LiveState } from "../src/index.js";
+import { createLiveQuery, type LiveQueryOptions, type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { settle, tick, until } from "./helpers/time.js";
 
 function collect<T>(gen: AsyncGenerator<LiveState<T>>) {

@@ -2,7 +2,7 @@
 import type { Accessor } from "@solidjs/signals";
 import { applyLiveUpdate } from "../client/index.js";
 import { liveStream, type LiveState, type LiveUpdate } from "../index.js";
-import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
+import { createChannels, tableAccessor, tableName, tableSchema, type TableRef } from "../shared/tables.js";
 
 /** A column and a value, as given to `listener.table(table, { by, value })`. */
 export interface TestSourceTarget {
@@ -33,11 +33,12 @@ export interface TestSource {
 
 const CHANNEL = "channel";
 const TABLE = "table";
+const fullName = (table: TableRef) => [tableSchema(table), tableName(table)].filter((s) => s !== undefined).join(".");
 const nameOf = (table: TableRef, target?: TestSourceTarget) =>
   JSON.stringify(
     target
-      ? [TABLE, tableName(table), typeof target.by === "string" ? target.by : target.by.name, String(target.value)]
-      : [TABLE, tableName(table)]
+      ? [TABLE, fullName(table), typeof target.by === "string" ? target.by : target.by.name, String(target.value)]
+      : [TABLE, fullName(table)]
   );
 
 /**
@@ -67,7 +68,7 @@ export function createTestSource(): TestSource {
       channels.clear();
     },
     change(table, target) {
-      const name = tableName(table);
+      const name = fullName(table);
       for (const active of channels.active()) {
         const [kind, of, column] = JSON.parse(active) as string[];
         if (kind !== TABLE || of !== name) continue;
@@ -127,7 +128,7 @@ export function watchLive<T>(
   const { timeout: longest = 1000 } = options;
   const ctrl = new AbortController();
   const stream: AsyncIterable<LiveUpdate<T>> =
-    typeof source === "function" ? liveStream(source, { signal: ctrl.signal }) : source;
+    typeof source === "function" ? liveStream(source, { signal: ctrl.signal, formatError: messageOf }) : source;
   const iterator = stream[Symbol.asyncIterator]();
   const states: LiveState<T>[] = [];
   let taken = 0;
@@ -203,6 +204,9 @@ export function watchLive<T>(
     },
   };
 }
+
+/** The real message: a test must say why it failed. */
+const messageOf = (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) });
 
 function describe(state: unknown): string {
   try {

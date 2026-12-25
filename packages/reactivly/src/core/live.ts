@@ -5,6 +5,7 @@ import {
   createRoot,
   isPending,
 } from "@solidjs/signals";
+import { hideError } from "./errors.js";
 import { copy, diff } from "./patch.js";
 import type { LiveError, LivePatchKeys, LiveState, LiveUpdate } from "./protocol.js";
 import { counters } from "./stats.js";
@@ -13,8 +14,11 @@ import { isLiveQuery, withWaiting } from "./waiting.js";
 
 export interface LiveOptions {
   /**
-   * Turns a thrown error into what the client receives.
-   * Defaults to `{ message }`, without stack or other properties.
+   * Turns a thrown error into what the client receives. Called for each subscriber: to log errors,
+   * see `onError` of `createLiveQuery`.
+   *
+   * By default, the client only gets "Internal error", and the error goes to the console of the
+   * server, once, unless an `onError` had it. Give a function to show the errors meant for users.
    */
   formatError?: (error: unknown) => LiveError;
 }
@@ -53,10 +57,6 @@ export interface LiveCall {
 
 /** What a live procedure sends for a read of type `T`: its value, or that of the accessor it returns. */
 export type LiveRead<T> = T extends () => infer V ? V : T;
-
-const defaultFormatError = (error: unknown): LiveError => ({
-  message: error instanceof Error ? error.message : String(error),
-});
 
 /** A deep copy of what is sent, or `undefined` if it cannot be copied: the next value is then sent whole. */
 function copySent<T>(value: T): { value: T } | undefined {
@@ -148,7 +148,7 @@ export async function* liveStream<T>(
   fn: () => T,
   options: LiveStreamOptions & { patch?: unknown } = {}
 ): AsyncGenerator<LiveUpdate<T>, void, undefined> {
-  const { signal, formatError = defaultFormatError, patch: keys } = options;
+  const { signal, formatError = hideError, patch: keys } = options;
   if (signal?.aborted) return;
 
   let next: LiveState<T> | undefined;

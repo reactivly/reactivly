@@ -9,7 +9,8 @@ import {
   onCleanup,
 } from "@solidjs/signals";
 import { applyLiveUpdate } from "../src/client/index.js";
-import { liveStream, type LiveState } from "../src/index.js";
+import { type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { settle, tick } from "./helpers/time.js";
 
 /** Collects what a live generator emits, in the background. */

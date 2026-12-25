@@ -29,6 +29,11 @@ npm install @vlasky/zongji  # only for @reactivly/core/mysql, binlog mode
 
 ESM only, Node 22 or later.
 
+**No backward compatibility for now.** Until further notice, a minor version can break the API, the protocol or the
+database triggers. The library ships no compatibility layer, upgrade script or rollback path: consumers who need one
+provide it themselves. The [changelog](https://github.com/reactivly/reactivly/blob/main/packages/reactivly/CHANGELOG.md)
+marks these changes as **Breaking**.
+
 ## Quick start
 
 ### 1. Declare the state with Solid
@@ -189,7 +194,31 @@ feed.restart(); // the account changed
 
 tRPC resumes what a network cut interrupted, but not a subscription the server refused or ended:
 this does, on the same connection. When the server reads the token as the connection opens, as here,
-an expired one is only replaced by a new connection: call `feed.restart()`. In React: `useEffect(() => feed.follow(start, setState), [])`.
+an expired one is only replaced by a new connection: call `feed.restart()`.
+
+In React, `useLive` follows a procedure on that connection, with `feed.source(name, procedure, input)`:
+
+```tsx
+const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));                // tRPC: LiveState<Post[]>, inferred
+const messages = useLive(feed.source("messages", ({ api }) => api.messages.subscribe, roomId)); // with an input
+const posts = useLive(feed.source("posts", ({ api }) => api.posts));                          // oRPC
+```
+
+After `feed.restart()`, every component is `loading` until its new value: nothing of the previous account stays.
+
+During a cut, the last value stays, with `stale: true`: it may be out of date. The mark goes away with the first value
+received since, even the same one, and not as soon as the connection is open again:
+
+```tsx
+const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
+if (posts.status === "loading") return <Spinner />;
+return (
+  <>
+    {posts.stale && <p>Reconnecting…</p>}
+    {posts.value && <List posts={posts.value} />}
+  </>
+);
+```
 
 #### Large values: send patches
 
@@ -289,7 +318,7 @@ byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsBy
 - `fn` gets what the transport calls the procedure with (`{ ctx, input }` in tRPC, `{ context, input }` in oRPC), and returns a value or an accessor: `ctx.session.posts` and `ctx.session.posts()` are the same. It runs again at each change, so it only reads: no side effect.
 - It can read anything reactive: an accessor (`counter`), a memo, a live query (`postsByLength(minLength())`), a store or a projection. Stores are read deeply and sent as snapshots, also when a plain array or object holds their rows (`() => store.list.filter((row) => row.open)`).
 - The subscription ends with the client's: everything created for it is disposed and in-flight async work is cancelled.
-- `options.formatError`: turns a thrown error into what the client receives. Defaults to `{ message }` (no stack, no other properties).
+- `options.formatError`: turns a thrown error into what the client receives. By default, the client only gets `"Internal error"` ([errors](#errors)).
 - `options.patch`: sends `LiveUpdate<T>`s: a whole `LiveState<T>` first, then patches (below). `true` for a value without a list to follow; the name of the key (a string or a number, unique in the list) for a list; an object with the shape of the value for the lists it holds; `{ key, rows }` for lists inside the rows of a list. Without `patch`, whole states only.
 
 A slow consumer only receives the latest state: intermediate states are dropped, never queued. This holds when the
@@ -369,12 +398,20 @@ The client side of patches, for any runtime and transport, with no dependency (n
 
 The client:
 
-- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`): the compiler checks it against the procedure.
-- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same.
+- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`, or `LiveClientState<Post[]>` to read `stale` and `error.lost`): the compiler checks it against the procedure.
+- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same. `error.lost` is `true` when the subscription itself failed and starts again (unless `when` gave up), and is absent for an error of what the procedure reads.
+- `source(name, procedure, input?)`: a procedure for `useLive` or `createLiveStore`, on this connection. `procedure(connection)` returns the function to call, `api.posts.subscribe` with tRPC, `api.posts` with oRPC: the input and the value are inferred. `name` identifies the procedure in this client: give each its own.
 - `restart()`: a new connection for everything, e.g. for another account. Values are forgotten (`loading`), late answers to the previous subscriptions are ignored.
 - `close()`: stops everything.
 
-While tRPC reconnects by itself after a cut, the last state stays: use the `onClose` and `onOpen` of `createWSClient` to show it.
+`stale: true` is on a state, `ready` or `error`, whose value was received before the subscription was interrupted. Only the client sets it:
+
+- A cut that tRPC repairs by itself (WebSocket or SSE): the last state again, with `stale`. Told once, however many attempts it takes.
+- `lost()`, or a subscription that fails: the `error` state, with `stale` if it keeps a value. A subscription the server completes: the last state, with `stale`, until it has started again.
+- It goes away with the first value received since. An error read by the procedure that comes without a value keeps the old one, still `stale`.
+- Never before the first value (`loading`), nor after `restart()` (`loading` too).
+
+tRPC tells a cut through `on.onConnectionStateChange`: pass `on` whole, or `{ ...on, onData }`. Without it, everything else works, but such a cut is not shown. A network that goes silent without closing the socket is only seen with the `keepAlive` option of `createWSClient`.
 
 ```ts
 // oRPC, with a bare WebSocket
@@ -392,17 +429,17 @@ createLiveClient({
 
 One live subscription as a store, for a UI framework without a binding here: `get()` returns the `LiveState`,
 `subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
-subscribed to while there is a listener. `source` and `retry` are those of `useLive`.
+subscribed to while there is a listener. `source` and `retry` are those of `useLive`. With the source of a client, `restart()` also forgets the value kept while nobody listened.
 
 ### `useLive(source, options?)` — `@reactivly/core/react`
 
-The `LiveState` of a `live()` procedure, patches applied. Needs `react` 18 or 19.
+The `LiveState` of a `live()` procedure, patches applied, with [`stale: true`](#createliveclientoptions--reactivlycoreclient) while it is interrupted. Needs `react` 18 or 19.
 
-- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called.
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
 - `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
 - `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
-- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`. Meanwhile, the state is an `error` with the last value.
+- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is an `error` with the last value.
 - Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
 
@@ -430,6 +467,7 @@ A query shared by every reader, declared **at module level** and read like a sig
 - When a source is down, readers get the error with their last value, then a fresh one once it is back. With `retry`, they keep the last value meanwhile.
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
+- `options.onError(error)`: called once for each failed run, whatever the number of readers, to log ([errors](#errors)).
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts
@@ -441,7 +479,7 @@ const ranking = createLiveQuery(readRanking, {
 With `retry`, readers keep the last value (or stay `loading`) while the query is tried again: after `minDelay` (250 ms),
 then twice longer each time up to `maxDelay` (10 s), with jitter. A change of what the query read runs it at once.
 `when(error)` tells a passing failure from a final refusal: `false` gives the error to the readers, without retrying.
-It sees every error: log them there. `attempts: 5` also gives readers the error after 5 failures in a row, for an
+To log errors, use `onError`, which also sees the retried ones. `attempts: 5` also gives readers the error after 5 failures in a row, for an
 outage that lasts; the attempts go on.
 
 For a result that changes without a notification (time passing, another service), read a signal that a timer sets:
@@ -474,17 +512,56 @@ export default [reactivly.configs.recommended];
 another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
 `eslint-plugin-solid` makes the same check; it does not know live queries.
 
+### `createLiveTask(source, action, options?)` — `@reactivly/core`
+
+Runs an async action on the server at each change, without a client: empty an outbox, update an index, clear a cache.
+
+```ts
+const outbox = createLiveTask(
+  listener.table(emails),                     // the source: changes at each NOTIFY
+  async (_, { signal }) => {                  // the action: gets the value of the source
+    while (await sendNext(signal));
+  },
+  { retry: true, onError: (error) => logger.error(error) },
+);
+
+/** Sends one email. The row is locked meanwhile: another server takes the next one. */
+const sendNext = (signal: AbortSignal) =>
+  db.transaction(async (tx) => {
+    const [email] = await tx.select().from(emails).where(isNull(emails.sentAt)).limit(1).for("update", { skipLocked: true });
+    if (!email || signal.aborted) return false;
+    await send(email);
+    await tx.update(emails).set({ sentAt: new Date() }).where(eq(emails.id, email.id));
+    return true;
+  });
+
+// when the server stops
+await outbox.stop();
+```
+
+- **Each server runs its own task.** With several, the database shares the work: `FOR UPDATE SKIP LOCKED`, as above. Without it, each email is sent once per server.
+- **An email can be sent twice**: when the server stops between `send` and the commit, or the commit fails. If your provider takes an idempotency key, give it the id of the row.
+- A server that dies while it sends leaves its row to the others, but nothing tells them. If the next write may be long to come, also run the task on a timer: `createLiveTask(() => (tick(), listener.table(emails)()), …)`, with the [`tick` signal](#createlivequeryfn-options--reactivlycore) set every minute.
+- `source` is a reactive read: a signal, `listener.table()`, `listener.channel()`, `() => due()` for a live query. It is followed, and may be read more than once. What the action reads is not followed.
+- The action runs as soon as the source has a value, then at each change of what it reads, even if the value is the same. It can also run when nothing changed (the listener is ready, or has reconnected: something may have been missed). So it must look for the work in the data, and bear having none. For fewer runs, give a live query, which does not change when its result is the same, or a `createMemo`.
+- **One run at a time**, never dropped for a newer one. The changes that arrive during a run make one more, with the latest value.
+- While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
+- `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
+- `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
+- `stop()` aborts `signal`, cancels the waiting retry, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+
 ### `liveStats()` — `@reactivly/core`
 
 What the process is doing, for a health route or a metrics timer. Reading it costs nothing.
 
 ```ts
-liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3 }
+liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3, tasks: 1, taskRuns: 87, … }
 listener.stats();  // { channels: 12, reconnects: 1 }
 ```
 
 - `subscriptions`: `live()` streams open now. `queries`: live queries read now, one per value of the arguments.
 - `runs`, `errors`, `retries`: runs of live queries since the start, those that failed, and those made by `retry`.
+- `tasks`, `taskRuns`, `taskErrors`, `taskRetries`: the same for the tasks of `createLiveTask`, counted apart.
 - `listener.stats()` (Postgres, MySQL, SQLite): tables and channels observed now, and how many times the source came back after a failure.
 
 ### `dropSlowClients(clients, options?)` — `@reactivly/core`
@@ -525,31 +602,31 @@ await listener.close();
 The number of `channel()` also goes up once the channel is observed, at first and after a reconnection, for what was sent
 before. A change means "read your data again", not that a notification arrived.
 
-The table must notify on `<table>_changes`. `notifyTriggerSql(table)` returns the SQL for that trigger: run it once,
-in a migration. `channelFor(table)` gives the channel name.
+The table needs a trigger to tell what is written. `notifyTriggerSql(table)` returns its SQL: run it once per table, in a
+migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
+`channelFor(table)` gives the channel name, `<table>_changes`. A Drizzle table of a `pgSchema("chat")` works too: its
+channel is `chat.<table>_changes`. Name the table the same way in the migration and in `listener.table()`: with the
+Drizzle table on one side and `"messages"` on the other, the channels differ, and the writes are missed without an error.
 
 #### Only the rows of one user, or one room
 
-With one notification per table, a message sent to one user re-runs the query of every user. Name a column, and only
-the readers of the values touched re-run:
+With `listener.table(messages)`, a message sent to one user re-runs the query of every user. Name a column, and only
+the readers of the values touched re-run. The trigger is the same, so this needs no migration:
 
 ```ts
-// in a migration
-await client.query(notifyTriggerSql(messages, { by: messages.ownerId })); // or by: "owner_id"
-
 const inbox = createLiveQuery(async (user: string) => {
-  const table = listener.table(messages, { by: messages.ownerId, value: user })();
+  const table = listener.table(messages, { by: messages.ownerId, value: user })(); // or by: "owner_id"
   return db.select().from(table).where(eq(table.ownerId, user));
 });
 ```
 
-- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. Without the triggers of that column, the query never re-runs.
+- **You choose the column**, and it must cover what the query reads: a query joining another table also reads that table (`listener.table(users)()`). Nothing is deduced from the query. With a column name that does not exist, the query is not re-run.
 - An update that changes the column re-runs the readers of the old value and of the new one. `TRUNCATE` re-runs those of every value. A row whose column is `NULL` re-runs nobody.
-- A statement notifies once per distinct value, however many rows it touches. On 100,000 rows inserted at once, the triggers added about 0.2 s (100 values) to 0.4 s (100,000 values) to an insert of 0.25 s.
-- `value` is compared with what PostgreSQL writes for `column::text`: a `uuid` in lower case, for example.
-- Several columns can have their triggers, along with those of `notifyTriggerSql(table)`. A `by` trigger does not notify `listener.table(table)` alone.
-- The value is in the name of the channel. PostgreSQL has no permission on channels: any role connected to the database can listen to one it can name, and learn when the rows of that value change (never their content).
-- A channel name is at most 63 bytes in PostgreSQL: longer ones are replaced by a hash, on both sides.
+- A statement that writes more than 100 rows, or too many values for a notification (8,000 bytes), re-runs every reader of the table. So does a reader of a value longer than 200 characters, or of an array, a composite or JSON (a value starting with `{`, `[`, `(` or `"`), at each write. When in doubt, a query runs once too often, never too rarely.
+- `value` is compared as text with what PostgreSQL writes: a `uuid` in lower case, `"1.50"` for a `numeric(10, 2)`, `"10.0.0.1"` without `/32` for an `inet`. Do not follow a `timestamptz`: its text depends on the time zone of the connection that writes.
+- Every server receives a notification for each write to the tables it reads, and sorts them in memory.
+- The trigger costs about 0.1 ms per statement writing one row, 1 ms for 50 rows, and next to nothing beyond 100 rows (measured on a table of 8 columns).
+- The notification holds a short hash of each value, not the value. PostgreSQL has no permission on channels: any role connected to the database can listen, and check whether a value it guesses was written.
 
 Whether a user may read these rows is yours to check, in the procedure: take `user` from the session, not from the input.
 
@@ -670,6 +747,7 @@ Everything else is plain Solid:
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
 | A result that changes with time | A signal set by a timer ([`createLiveQuery`](#createlivequeryfn-options--reactivlycore)) |
 | A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
+| Do something at each change, without a client | [`createLiveTask(source, action)`](#createlivetasksource-action-options--reactivlycore) |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
 | Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |
@@ -683,6 +761,30 @@ Everything else is plain Solid:
 | Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
 | Read an async value once | `await resolve(() => itemCount())` |
+
+### Errors
+
+The message of an error can hold what a client must not see: SQL, a host name, a path. So by default, clients get
+`{ status: "error", error: { message: "Internal error" } }`, and the error goes to the console of the server, once,
+however many clients follow the query.
+
+Log with `onError`, and show the errors meant for users with `formatError`:
+
+```ts
+class Refused extends Error {} // its message is for the user
+
+const inbox = createLiveQuery(readInbox, {
+  retry: { when: (error) => !(error instanceof Refused) },
+  onError: (error) => error instanceof Refused || logger.error(error), // once per failed run, retried or not
+});
+
+const formatError = (error: unknown) => ({ message: error instanceof Refused ? error.message : "Try again later" });
+// in the router
+inbox: t.procedure.subscription(live(({ ctx }) => inbox(ctx.user), { formatError })),
+```
+
+An error given to `onError`, or a procedure with a `formatError`, writes nothing to the console. The `errorFormatter`
+of tRPC does not see these errors: they are sent as data, and the subscription stays open.
 
 ### Reading a value right after writing it
 
@@ -791,7 +893,7 @@ pnpm check:package   # published shape: import graph, publint, attw, install wit
 
 Releases are automated with [Changesets](https://github.com/changesets/changesets):
 
-1. With a change worth releasing, run `pnpm changeset`: pick the bump (patch, minor, major) and describe the change. Commit the file it creates.
+1. With a change worth releasing, run `pnpm changeset`: pick the bump (patch, minor, major) and describe the change. Commit the file it creates. A breaking change is a minor for now: start it with `**Breaking:**` and say what breaks, without code or a guide to stay compatible.
 2. On `main`, the Release workflow keeps a **"chore: version packages"** pull request up to date: version bump and `CHANGELOG.md`.
 3. Merging that pull request publishes to npm (trusted publishing, no token), then tags `vX.Y.Z` and creates the GitHub release with the changelog section and a link to every change since the previous version.
 

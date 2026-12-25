@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { liveStream, type LiveState } from "../src/index.js";
+import { type LiveState } from "../src/index.js";
+import { liveStream } from "./helpers/live.js";
 import { changesTriggerSql, createSqliteListener, type SqliteListenerMode } from "../src/sqlite/index.js";
 
 const items = sqliteTable("items", { id: integer("id").primaryKey(), name: text("name") });
@@ -164,6 +165,29 @@ describe("createSqliteListener, failures", () => {
     const runs = reader.runs();
     await until(() => reader.runs() === runs + 1);
     await reader.stop();
+    listener.close();
+  });
+
+  it("a first read that fails after its readers left does not re-run the next ones", async () => {
+    app.exec(changesTriggerSql(items));
+    let failLate: ((error: Error) => void) | undefined;
+    const query = async (sql: string): Promise<unknown[]> => {
+      if (!failLate) await new Promise((_, reject) => (failLate = reject)); // the first query only
+      return app.prepare(sql).all();
+    };
+    const listener = createSqliteListener({ path, query, interval: 50 });
+    const first = observe(listener, items);
+    await until(() => failLate !== undefined);
+    await first.stop();
+
+    const second = observe(listener, items);
+    await second.started();
+    await sleep(100);
+    const runs = second.runs();
+    failLate!(new Error("late"));
+    await sleep(200);
+    expect(second.runs()).toBe(runs);
+    await second.stop();
     listener.close();
   });
 });

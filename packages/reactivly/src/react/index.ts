@@ -5,13 +5,15 @@ import {
   createLiveStore,
   type AnyLiveUpdate,
   type LiveClientRetry,
+  type LiveClientSource,
+  type LiveClientState,
   type LiveSource,
   type LiveStore,
   type LiveValue,
 } from "../client/index.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
-export type { AnyLiveUpdate, LiveClientRetry, LiveSource, LiveValue } from "../client/index.js";
+export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
 export interface UseLiveOptions {
@@ -29,17 +31,24 @@ export interface UseLiveOptions {
 
 const loading = { status: "loading" } as const;
 
-/** The same text for the same content, whatever the order of the properties (as TanStack Query). */
+/**
+ * The same text for the same content, whatever the order of the properties (as TanStack Query, which
+ * refuses a bigint). A bigint is written as an object whose properties are not sorted: no other value
+ * gives this text.
+ */
 const hashKey = (key: readonly unknown[]) =>
   JSON.stringify(key, (_, value: unknown) =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : value
+    typeof value === "bigint"
+      ? { n: String(value), bigint: true }
+      : value !== null && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : value
   );
 
 /**
  * Follows a `live()` procedure. Returns its whole state, whether the server sends whole values or
- * patches, and starts the subscription again when it ends.
+ * patches, and starts the subscription again when it ends. While it is interrupted, the state is
+ * `stale`: its value may be out of date.
  *
  * ```tsx
  * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
@@ -48,17 +57,24 @@ const hashKey = (key: readonly unknown[]) =>
  *   queryKey: orpc.posts.experimental_liveKey(),
  *   subscribe: ({ signal }) => client.posts(undefined, { signal }),
  * });
+ *
+ * // On the connection of a `createLiveClient`, which decides when to start again:
+ * const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
  * ```
  */
-export function useLive<U extends AnyLiveUpdate>(
-  source: LiveSource<U>,
+export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveClientState<T>;
+export function useLive<U extends AnyLiveUpdate>(source: LiveSource<U>, options?: UseLiveOptions): LiveClientState<LiveValue<U>>;
+export function useLive<T>(
+  source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
   options: UseLiveOptions = {}
-): LiveState<LiveValue<U>> {
-  type T = LiveValue<U>;
+): LiveClientState<T> {
   const id = source.enabled === false ? undefined : hashKey(source.queryKey);
-  const create = (initial?: LiveState<T>): { id: string | undefined; store: LiveStore<T> } => ({
+  const create = (initial?: LiveClientState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
-    store: createLiveStore(source, { retry: options.retry, initial }),
+    store:
+      "follow" in source
+        ? createLiveStore(source, { initial })
+        : (createLiveStore(source, { retry: options.retry, initial }) as LiveStore<T>),
   });
   const [kept, keep] = useState(() => create());
   let current = kept;

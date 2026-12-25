@@ -2,11 +2,11 @@
 import { createSignal } from "@solidjs/signals";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { integer, pgTable, serial, text } from "drizzle-orm/pg-core";
+import { integer, pgSchema, pgTable, serial, text } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
-import { createPgListener, notifyTriggerSql, type ColumnRef, type PgListener } from "../src/pg/index.js";
+import { channelFor, createPgListener, notifyTriggerSql, type ColumnRef, type PgListener } from "../src/pg/index.js";
 import { startPostgres } from "./helpers/postgres.js";
 import { settle, until } from "./helpers/time.js";
 
@@ -25,13 +25,12 @@ const query = (sql: string, values?: unknown[]) => server.db.query(sql, values);
 beforeAll(async () => {
   server = await startPostgres();
   await query(`CREATE TABLE messages (id serial PRIMARY KEY, owner_id text, room int, body text)`);
-  await query(notifyTriggerSql(messages, { by: messages.ownerId }));
-  await query(notifyTriggerSql(messages, { by: "room" }));
-  await query(notifyTriggerSql(messages, { by: "room" })); // again: no error
+  await query(notifyTriggerSql(messages));
+  await query(notifyTriggerSql(messages)); // again: no error
   listener = createPgListener({ connectionString: server.connectionString });
   ears = new pg.Client({ connectionString: server.connectionString });
   await ears.connect();
-  ears.on("notification", (m) => void heard.push(m.channel));
+  ears.on("notification", (m) => void heard.push(`${m.channel} ${m.payload}`));
   void (async () => {
     for await (const s of liveStream(listener.channel("barrier"), { signal: stopBarrier.signal })) barriers += s.status === "ready" ? 1 : 0;
   })();
@@ -55,16 +54,34 @@ beforeEach(async () => {
   await delivered();
 });
 
+type Table = Parameters<PgListener["table"]>[0];
+const listened = new Map<string, Promise<void>>();
+/** Keeps the channel of a table LISTENed: the readers that come next run once, not once more later. */
+function listen(table: Table) {
+  const channel = channelFor(table);
+  const start = async () => {
+    let runs = 0;
+    const q = createLiveQuery(async () => (listener.table(table)(), ++runs));
+    void (async () => {
+      for await (const s of liveStream(() => q(), { signal: stopBarrier.signal })) void s;
+    })();
+    await until(() => runs >= 2, "LISTEN"); // active: the reader ran again
+    await delivered();
+  };
+  if (!listened.has(channel)) listened.set(channel, start());
+  return listened.get(channel)!;
+}
+
 /** Counts the runs of a query over the rows of one value. */
-async function reader(by: ColumnRef, value: string | number, table: Parameters<PgListener["table"]>[0] = messages) {
+async function reader(by: ColumnRef, value: string | number | bigint | boolean, table: Table = messages) {
+  await listen(table);
   const ctrl = new AbortController();
   let runs = 0;
   const q = createLiveQuery(async () => (listener.table(table, { by, value })(), ++runs));
   const done = (async () => {
     for await (const s of liveStream(() => q(), { signal: ctrl.signal })) void s;
   })();
-  await until(() => runs >= 2, "LISTEN"); // active: the reader ran again
-  await settle(50); // its second channel follows
+  await until(() => runs >= 1, "the first run");
   await delivered();
   const start = runs;
   return {
@@ -82,7 +99,7 @@ async function reader(by: ColumnRef, value: string | number, table: Parameters<P
 type Reader = Awaited<ReturnType<typeof reader>>;
 const counts = (...readers: Reader[]) => Promise.all(readers.map((r) => r.runs()));
 
-describe("notifyTriggerSql(table, { by })", () => {
+describe("listener.table(table, { by, value })", () => {
   it("re-runs the readers of the values touched, only them", async () => {
     const ann = await reader(messages.ownerId, "ann");
     const bob = await reader("owner_id", "bob");
@@ -109,17 +126,101 @@ describe("notifyTriggerSql(table, { by })", () => {
     await Promise.all([ann.stop(), bob.stop(), room.stop()]);
   });
 
-  it("notifies once per value for a bulk write, and nothing on a rollback", async () => {
-    await ears.query(`LISTEN "messages_changes:room=1"; LISTEN "messages_changes:room=2"`);
+  it("tells everyone, once, of a write of many rows, and nobody of a rollback", async () => {
+    await ears.query(`LISTEN "messages_changes"`);
     const room = await reader("room", 2);
+    const other = await reader("room", 5000);
     await query("BEGIN; INSERT INTO messages (room) VALUES (2); ROLLBACK");
-    expect(await room.runs()).toBe(0);
+    expect(await counts(room, other)).toEqual([0, 0]);
+    await query("INSERT INTO messages (room) SELECT i FROM generate_series(1, 100) i");
+    expect(await counts(room, other)).toEqual([1, 0]);
     heard.length = 0;
-    await query("INSERT INTO messages (room) SELECT i % 1000 FROM generate_series(1, 20000) i");
-    expect(await room.runs()).toBe(1);
-    expect(heard.sort()).toEqual(["messages_changes:room=1", "messages_changes:room=2"]);
+    await query("INSERT INTO messages (room) SELECT i FROM generate_series(1, 101) i");
+    expect(await counts(room, other)).toEqual([1, 1]);
+    expect(heard).toEqual(["messages_changes "]);
     await ears.query("UNLISTEN *");
-    await room.stop();
+    await Promise.all([room.stop(), other.stop()]);
+  });
+
+  it("few rows with too many values for a notification", async () => {
+    const columns = Array.from({ length: 30 }, (_, i) => `c${i}`);
+    await query(`CREATE TABLE wide (${columns.map((c) => `${c} int`).join(", ")})`);
+    await query(notifyTriggerSql("wide"));
+    const mine = await reader("c3", 1, "wide");
+    await query(`INSERT INTO wide SELECT ${columns.map((_, i) => `g * 100 + ${i}`).join(", ")} FROM generate_series(1, 90) g`);
+    expect(await mine.runs()).toBe(1);
+    await mine.stop();
+  });
+
+  it("types whose text could differ", async () => {
+    const uuid = "0b1f7c9e-6d6a-4c2f-9f43-5d1f0a2b3c4d";
+    const rows = [
+      ["big", "bigint", 9007199254740993n],
+      ["price", "numeric(10,2)", "1.50"],
+      ["ok", "boolean", false],
+      ["id", "uuid", uuid],
+      ["code", "char(5)", "ab"],
+      ["ratio", "double precision", 0.1],
+      ["day", "date", "2026-01-31"],
+      ["at", "timestamp", "2026-01-31 10:00:00"],
+      ["r", "text", "x"],
+    ] as const;
+    await query(`CREATE TABLE typed (${rows.map(([c, type]) => `${c} ${type}`).join(", ")})`);
+    await query(notifyTriggerSql("typed"));
+    const readers = await Promise.all(rows.map(([c, , value]) => reader(c, value, "typed")));
+    const missed: string[] = [];
+    for (const [i, [c, , value]] of rows.entries()) {
+      await query(`INSERT INTO typed (${c}) VALUES ($1)`, [value]);
+      const got = await counts(...readers);
+      if (got.some((n, j) => n !== (i === j ? 1 : 0))) missed.push(c);
+    }
+    expect(missed).toEqual([]);
+    // Written differently by JavaScript and PostgreSQL: its readers run at each write.
+    const huge = await reader("ratio", 1e21, "typed");
+    await query("INSERT INTO typed (ratio) VALUES (1e21)");
+    expect(await huge.runs()).toBe(1);
+    await huge.stop();
+    await Promise.all(readers.map((r) => r.stop()));
+  });
+
+  it("re-runs at each write the readers of an array, a composite or JSON, written in several ways", async () => {
+    await query("CREATE TYPE pair AS (a int, b text)");
+    await query("CREATE TABLE nested (ids int[], pair pair, doc json, plain text)");
+    await query(notifyTriggerSql("nested"));
+    const values = [["ids", "{1,2}"], ["pair", "(1,x)"], ["doc", '{"a":1}'], ["doc", ' {"a": 1}'], ["doc", "[1]"], ["doc", '"x"']] as const;
+    const readers = await Promise.all(values.map(([column, value]) => reader(column, value, "nested")));
+    const plain = await reader("plain", "a", "nested");
+    for (const [column, value] of values) {
+      await query(`INSERT INTO nested (${column}) VALUES ($1)`, [value]);
+      expect([value, ...(await counts(...readers, plain))]).toEqual([value, ...values.map(() => 1), 0]);
+    }
+    await Promise.all([...readers, plain].map((r) => r.stop()));
+  });
+
+  it("follows a column renamed or added later, without another migration", async () => {
+    await query("CREATE TABLE moving (room int)");
+    await query(notifyTriggerSql("moving"));
+    await query("ALTER TABLE moving RENAME room TO room_id; ALTER TABLE moving ADD team text");
+    const room = await reader("room_id", 1, "moving");
+    const team = await reader("team", "red", "moving");
+    await query("INSERT INTO moving VALUES (1, 'blue')");
+    expect(await counts(room, team)).toEqual([1, 0]);
+    await query("INSERT INTO moving VALUES (2, 'red')");
+    expect(await counts(room, team)).toEqual([0, 1]);
+    await Promise.all([room.stop(), team.stop()]);
+  });
+
+  it("tells apart the tables of two schemas", async () => {
+    const chat = pgSchema("chat").table("messages", { ownerId: text("owner_id") });
+    await query("CREATE SCHEMA chat; CREATE TABLE chat.messages (owner_id text)");
+    await query(notifyTriggerSql(chat));
+    const here = await reader("owner_id", "ann");
+    const there = await reader(chat.ownerId, "ann", chat);
+    await query("INSERT INTO chat.messages VALUES ('ann')");
+    expect(await counts(here, there)).toEqual([0, 1]);
+    await query("INSERT INTO messages (owner_id) VALUES ('ann')");
+    expect(await counts(here, there)).toEqual([1, 0]);
+    await Promise.all([here.stop(), there.stop()]);
   });
 
   it.each([
@@ -133,7 +234,8 @@ describe("notifyTriggerSql(table, { by })", () => {
     const mine = await reader("owner_id", value);
     const other = await reader("owner_id", `${value}2`);
     await query("INSERT INTO messages (owner_id) VALUES ($1)", [value]);
-    expect(await counts(mine, other)).toEqual([1, 0]);
+    // Beyond 200 characters, values are not told apart.
+    expect(await counts(mine, other)).toEqual([1, value.length > 200 ? 1 : 0]);
     await Promise.all([mine.stop(), other.stop()]);
   });
 
@@ -142,7 +244,8 @@ describe("notifyTriggerSql(table, { by })", () => {
     const id = (name: string) => `"${name.replaceAll('"', '""')}"`;
     const columns = ["prefix", "value", `Owner's "id" $1`, `${"c".repeat(60)}_1`, `${"c".repeat(60)}_2`];
     await query(`CREATE TABLE ${id(table)} (${columns.map((c) => `${id(c)} uuid`).join(", ")})`);
-    for (const by of columns) await query(notifyTriggerSql(table, { by }));
+    await query(notifyTriggerSql(table));
+    await query(notifyTriggerSql(table)); // its names are hashed: again
     const uuid = "0b1f7c9e-6d6a-4c2f-9f43-5d1f0a2b3c4d";
     const readers = await Promise.all(columns.map((c) => reader(c, uuid, table)));
     for (const [i, c] of columns.entries()) {
@@ -158,7 +261,7 @@ describe("notifyTriggerSql(table, { by })", () => {
     const id = (name: string) => `"${name}"`;
     const pairs = [["a", "b_changes:c"], ["a_changes:b", "c"], ["a", "owner$reactivly$id"], ["a", "x=1"], ["a", "x"]] as const;
     await query(`CREATE TABLE "a" ("b_changes:c" text, "owner$reactivly$id" text, "x=1" text, "x" text); CREATE TABLE "a_changes:b" ("c" text)`);
-    for (const [table, by] of pairs) await query(notifyTriggerSql(table, { by }));
+    for (const table of ["a", "a_changes:b"]) await query(notifyTriggerSql(table));
     // `x=1` holding "v", and `x` holding "1=v", are two values.
     const values = ["v", "v", "v", "v", "1=v"];
     const readers = await Promise.all(pairs.map(([table, by], i) => reader(by, values[i]!, table)));
@@ -169,11 +272,60 @@ describe("notifyTriggerSql(table, { by })", () => {
     await Promise.all(readers.map((r) => r.stop()));
   });
 
+  it("the null of a JSON column", async () => {
+    await query("CREATE TABLE settings (payload jsonb)");
+    await query(notifyTriggerSql("settings"));
+    const nulls = await reader("payload", "null", "settings");
+    const other = await reader("payload", "1", "settings");
+    await query("INSERT INTO settings VALUES ('null')");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await query("UPDATE settings SET payload = '2'");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await query("INSERT INTO settings VALUES ('null')");
+    await counts(nulls, other);
+    await query("DELETE FROM settings WHERE payload = 'null'");
+    expect(await counts(nulls, other)).toEqual([1, 0]);
+    await Promise.all([nulls.stop(), other.stop()]);
+  });
+
+  it("can be created on a foreign table, whose rows a trigger cannot read", async () => {
+    await query("CREATE FOREIGN DATA WRAPPER nothing");
+    await query("CREATE SERVER elsewhere FOREIGN DATA WRAPPER nothing");
+    await query("CREATE FOREIGN TABLE remote (id int) SERVER elsewhere");
+    for (let i = 0; i < 2; i++) await query(notifyTriggerSql("remote"));
+    const { rows } = await query("SELECT tgname FROM pg_trigger WHERE tgrelid = 'remote'::regclass ORDER BY 1");
+    expect(rows.map((r) => (r as { tgname: string }).tgname)).toEqual(
+      ["delete", "insert", "truncate", "update"].map((operation) => `remote_changes_${operation}`)
+    );
+  });
+
+  it("tells every write of a foreign table, even next to tables named as the rows of a trigger", async () => {
+    const { hostname, port, pathname, username, password } = new URL(server.connectionString);
+    const text = (value: string) => `'${decodeURIComponent(value).replaceAll("'", "''")}'`;
+    await query("CREATE TABLE stored (id int); CREATE EXTENSION postgres_fdw");
+    await query(`CREATE SERVER itself FOREIGN DATA WRAPPER postgres_fdw
+      OPTIONS (host ${text(hostname)}, port ${text(port)}, dbname ${text(pathname.slice(1))})`);
+    await query(`CREATE USER MAPPING FOR CURRENT_USER SERVER itself OPTIONS (user ${text(username)}, password ${text(password)})`);
+    await query("CREATE FOREIGN TABLE away (id int) SERVER itself OPTIONS (table_name 'stored')");
+    await query(notifyTriggerSql("away"));
+    await query("CREATE TABLE reactivly_new (id int); CREATE TABLE reactivly_old (id int)");
+    try {
+      const one = await reader("id", 1, "away");
+      for (const write of ["INSERT INTO away VALUES (1)", "UPDATE away SET id = 2", "DELETE FROM away"]) {
+        await query(write);
+        expect([write, ...(await counts(one))]).toEqual([write, 1]);
+      }
+      await one.stop();
+    } finally {
+      await query("DROP TABLE reactivly_new, reactivly_old");
+    }
+  });
+
   it("refuses values and columns it cannot follow", () => {
     expect(() => listener.table(messages, { by: "owner_id", value: undefined as never })).toThrow(TypeError);
     expect(() => listener.table(messages, { by: "owner_id", value: "a\0b" })).toThrow(/null character/);
     expect(() => listener.table(messages, { by: undefined as never, value: 1 })).toThrow(/column/);
-    expect(() => notifyTriggerSql(messages, { by: "" })).toThrow(/column/);
+    expect(() => listener.table(messages, { by: "", value: 1 })).toThrow(/column/);
   });
 
   it("in a live query per user, moving from one to another", async () => {
