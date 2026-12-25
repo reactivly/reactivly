@@ -25,7 +25,23 @@ describe("reactivly/live-query-at-module-level", () => {
     ).toEqual(["reactivly/live-query-at-module-level"]);
   });
 
-  it("ignores a createLiveQuery that does not come from @reactivly/core", () => {
+  it.each([
+    ["exported by a file of the application", `import { createLiveQuery } from "./reactivly";`, "createLiveQuery"],
+    ["aliased", `import { createLiveQuery as q } from "./reactivly";`, "q"],
+    ["in the same file", `import { createReactivly } from "@reactivly/core"; const { createLiveQuery: q } = createReactivly();`, "q"],
+    ["as a property", `import { app } from "./reactivly";`, "app.createLiveQuery"],
+  ])("knows that of createReactivly, %s", (_, head, name) => {
+    expect(lint(`${head} export const posts = ${name}(async () => 1);`)).toEqual([]);
+    expect(lint(`${head} const session = () => ${name}(async () => 1);`)).toEqual(["reactivly/live-query-at-module-level"]);
+    const late = `const [n] = createSignal(0); const other = ${name}(async () => 1);
+      ${name}(async () => { await db(); return n() + other(); });`;
+    expect(lint(`import { createSignal } from "@solidjs/signals"; ${head} ${late}`)).toEqual([
+      "reactivly/no-read-after-await",
+      "reactivly/no-read-after-await",
+    ]);
+  });
+
+  it("ignores a createLiveQuery that is neither imported nor destructured", () => {
     expect(lint(`const f = () => createLiveQuery(1);`)).toEqual([]);
   });
 });

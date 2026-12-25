@@ -44,6 +44,29 @@ const FUNCTIONS = new Set([
   "ArrowFunctionExpression",
 ]);
 
+type VariableDeclarator = Node & { id: Node; init?: Node | null };
+
+/**
+ * The names `createLiveQuery` gets from an import or a destructuring. Whatever they come from: the
+ * one of `createReactivly` is usually exported by a file of the application.
+ */
+function liveQueryNames(node: ImportDeclaration | VariableDeclarator): Identifier[] {
+  if (node.type === "ImportDeclaration")
+    return (node as ImportDeclaration).specifiers
+      .filter((s) => (s.imported?.name ?? s.imported?.value) === "createLiveQuery")
+      .map((s) => s.local);
+  const { id } = node as VariableDeclarator;
+  if (id.type !== "ObjectPattern") return [];
+  return (id as Node & { properties: (Node & { key?: Node & { name?: string }; value?: Node })[] }).properties
+    .filter((p) => p.key?.name === "createLiveQuery" && p.value?.type === "Identifier")
+    .map((p) => p.value as Identifier);
+}
+
+/** `app.createLiveQuery`: from the object `createReactivly` returns, or the whole module. */
+const isLiveQueryMember = (callee: Node) =>
+  callee.type === "MemberExpression" &&
+  (callee as Node & { property: { name?: string } }).property.name === "createLiveQuery";
+
 /** `createLiveQuery` must be called at module level: a query declared per session is not shared. */
 const liveQueryAtModuleLevel = {
   meta: {
@@ -60,20 +83,16 @@ const liveQueryAtModuleLevel = {
     schema: [],
   },
   create(context: RuleContext) {
-    // Local names bound to createLiveQuery by an import of the core entry, aliased or not.
-    const names = new Set<string>();
+    const names = new Set<string>(); // of createLiveQuery, aliased or not
+    const declare = (node: ImportDeclaration | VariableDeclarator) => {
+      for (const { name } of liveQueryNames(node)) names.add(name);
+    };
     return {
-      ImportDeclaration(node: ImportDeclaration) {
-        if (node.source.value !== "@reactivly/core") return;
-        for (const s of node.specifiers) {
-          const imported = s.imported?.name ?? s.imported?.value;
-          if (s.type === "ImportSpecifier" && imported === "createLiveQuery")
-            names.add(s.local.name);
-        }
-      },
+      ImportDeclaration: declare,
+      VariableDeclarator: declare,
       CallExpression(node: CallExpression) {
         const callee = node.callee as Identifier;
-        if (callee.type !== "Identifier" || !names.has(callee.name)) return;
+        if (!isLiveQueryMember(callee) && (callee.type !== "Identifier" || !names.has(callee.name))) return;
         for (let p = node.parent; p; p = p.parent)
           if (FUNCTIONS.has(p.type))
             return context.report({ node, messageId: "nested" });
@@ -82,15 +101,14 @@ const liveQueryAtModuleLevel = {
   },
 };
 
-/** The primitives whose function is tracked until its first `await`, by module. */
+/** The primitives whose function is tracked until its first `await`, by module. And `createLiveQuery`. */
 const TRACKED: Record<string, readonly string[]> = {
-  "@reactivly/core": ["createLiveQuery"],
   "@solidjs/signals": ["createMemo", "createProjection"],
   "solid-js": ["createMemo", "createProjection"],
 };
 /** What returns an accessor (or, for the first two, a pair starting with one). */
 const PAIRS = new Set(["createSignal", "createOptimistic"]);
-const ACCESSORS = new Set(["createMemo", "createLiveQuery", "watchFile"]);
+const ACCESSORS = new Set(["createMemo", "watchFile"]);
 /** `listener.table(…)`, `listener.channel(…)`. */
 const SOURCES = new Set(["table", "channel"]);
 /** Array methods that call their function at once: it is part of the function around it. */
@@ -252,9 +270,16 @@ const noReadAfterAwait = {
     const varies = (node: Node, loop: Node) =>
       identifiers.some((id) => within(id, node) && declarations(id).some((d) => within(d, loop) && !within(d, node)));
     const starts = (node: Node) => node.range![0];
+    const declareLiveQuery = (node: ImportDeclaration | VariableDeclarator) => {
+      for (const id of liveQueryNames(node)) {
+        tracked.add(id);
+        makers.set(id, "accessor");
+      }
+    };
 
     return {
       ImportDeclaration(node: ImportDeclaration) {
+        declareLiveQuery(node);
         const module = String(node.source.value);
         if (!/^(@reactivly\/core|@solidjs\/signals|solid-js)(\/|$)/.test(module)) return;
         for (const s of node.specifiers) {
@@ -264,7 +289,8 @@ const noReadAfterAwait = {
           if (ACCESSORS.has(imported)) makers.set(s.local, "accessor");
         }
       },
-      VariableDeclarator(node: Node & { id: Node; init?: Node | null }) {
+      VariableDeclarator(node: VariableDeclarator) {
+        declareLiveQuery(node);
         if (node.init?.type !== "CallExpression") return;
         const callee = (node.init as CallExpression).callee;
         const made = callee.type === "Identifier" ? declarations(callee).map((d) => makers.get(d)).find(Boolean) : undefined;
@@ -273,7 +299,7 @@ const noReadAfterAwait = {
           if (first?.type === "Identifier") accessors.add(first);
         } else if (
           node.id.type === "Identifier" &&
-          (made === "accessor" || (callee.type === "MemberExpression" && SOURCES.has(calleeName(node.init) ?? "")))
+          (made === "accessor" || isLiveQueryMember(callee) || (callee.type === "MemberExpression" && SOURCES.has(calleeName(node.init) ?? "")))
         ) {
           accessors.add(node.id);
         }
@@ -306,7 +332,8 @@ const noReadAfterAwait = {
           const fn = fns.at(-1);
           const call = fn?.parent as (CallExpression & { arguments?: Node[] }) | undefined;
           if (!fn || call?.type !== "CallExpression" || call.arguments?.[0] !== fn) continue;
-          if (call.callee.type !== "Identifier" || !declarations(call.callee).some((d) => tracked.has(d))) continue;
+          const { callee } = call;
+          if (!isLiveQueryMember(callee) && (callee.type !== "Identifier" || !declarations(callee).some((d) => tracked.has(d)))) continue;
           const late = pauses.some(
             // Before the call, or in its arguments: they are waited for, then it is called. What a
             // `for await` goes through is read before its first pause; its variables are set after.
