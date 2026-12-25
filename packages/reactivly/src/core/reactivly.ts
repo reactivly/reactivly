@@ -61,10 +61,13 @@ const merge = (base: LiveQueryOptions, own: LiveQueryOptions | LiveTaskOptions =
  * `retry` is completed field by field: `{ attempts: 3 }` keeps the other fields of the default,
  * `true` turns the default on, `false` turns it off. `undefined` always keeps the default.
  *
+ * The options are read once: changing them later does nothing. Only `retry.when` still sees its
+ * object, if it uses `this`.
+ *
  * Two calls are independent, and the functions exported by `@reactivly/core` never change.
  */
 export function createReactivly(options: ReactivlyOptions = {}): Reactivly {
-  // Copies: changing `options` later does nothing.
+  // Copies: changing `options` later does nothing. `when` keeps its object, which may be of a class.
   const query = merge({}, options.query);
   const task = merge({}, options.task);
   const formatError = options.live?.formatError;

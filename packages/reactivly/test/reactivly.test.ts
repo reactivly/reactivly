@@ -268,6 +268,30 @@ describe("the options of createReactivly", () => {
     expect(late).not.toHaveBeenCalled();
     await stream.return();
   });
+
+  it("but `retry.when` keeps its object: it sees what changes there", async () => {
+    class Policy {
+      minDelay = 1;
+      #open = true;
+      close() {
+        this.#open = false;
+      }
+      when() {
+        return this.#open;
+      }
+    }
+    const policy = new Policy();
+    const { createLiveQuery, liveStream } = createReactivly({ query: { retry: policy, onError: () => {} } });
+    const run = vi.fn(async (): Promise<number> => {
+      throw new Error("down");
+    });
+    const failing = createLiveQuery(run);
+    policy.close();
+    const stream = liveStream(() => failing(), { formatError: () => ({ message: "" }) });
+    await next(stream, "error");
+    expect(run).toHaveBeenCalledTimes(1);
+    await stream.return();
+  });
 });
 
 describe("the types of createReactivly", () => {

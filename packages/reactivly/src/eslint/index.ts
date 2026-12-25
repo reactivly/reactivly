@@ -47,9 +47,12 @@ const FUNCTIONS = new Set([
 type VariableDeclarator = Node & { id: Node; init?: Node | null };
 type Key = Node & { name?: string; value?: unknown };
 
-/** The name of a property, as written: `x.name`, `x["name"]`. Not `x[name]`, known at run time only. */
+/**
+ * The name of a property, as written: `x.name`, `x["name"]`. Not `x[name]`, known at run time only,
+ * nor `x.#name`, another one.
+ */
 const keyName = (key: Key | undefined, computed: boolean | undefined) =>
-  key?.type === "Literal" ? key.value : computed ? undefined : key?.name;
+  key?.type === "Literal" ? String(key.value) : key?.type === "Identifier" && !computed ? key.name : undefined;
 
 /**
  * The names `createLiveQuery` gets from an import or a destructuring. Whatever they come from: the
@@ -63,8 +66,10 @@ function liveQueryNames(node: ImportDeclaration | VariableDeclarator): Identifie
   const { id } = node as VariableDeclarator;
   if (id.type !== "ObjectPattern") return [];
   return (id as Node & { properties: (Node & { key?: Key; computed?: boolean; value?: Node })[] }).properties
-    .filter((p) => keyName(p.key, p.computed) === "createLiveQuery" && p.value?.type === "Identifier")
-    .map((p) => p.value as Identifier);
+    .filter((p) => keyName(p.key, p.computed) === "createLiveQuery")
+    // `{ createLiveQuery: q = other }`: the name is on the left.
+    .map(({ value }) => (value?.type === "AssignmentPattern" ? (value as Node & { left: Node }).left : value))
+    .filter((v): v is Identifier => v?.type === "Identifier");
 }
 
 /** `app.createLiveQuery`: from the object `createReactivly` returns, or the whole module. */
@@ -137,11 +142,11 @@ const SYNC = /^(map|flatMap|filter|forEach|find|findIndex|findLast|findLastIndex
 
 /** Name called: `f(…)` or `x.f(…)`. */
 function calleeName(node: Node): string | undefined {
-  const callee = (node as CallExpression).callee as Node & { name?: string; property?: { name?: string } };
+  const callee = (node as CallExpression).callee as Node & { name?: string; property?: Key; computed?: boolean };
   return callee.type === "Identifier"
     ? callee.name
     : callee.type === "MemberExpression"
-      ? callee.property?.name
+      ? keyName(callee.property, callee.computed)
       : undefined;
 }
 
@@ -274,6 +279,7 @@ const noReadAfterAwait = {
     const tracked = new Set<Node>(); // the primitives above
     const makers = new Map<Node, "pair" | "accessor">(); // what returns accessors
     const accessors = new Set<Node>();
+    const variables: VariableDeclarator[] = [];
     const calls: { node: Node; name: string; direct: boolean }[] = [];
     /** `loop`: of a `for await`, whose `node` is what it goes through. */
     const pauses: { node: Node; end: number; loop?: Loop }[] = [];
@@ -286,6 +292,22 @@ const noReadAfterAwait = {
       for (const id of liveQueryNames(node)) {
         tracked.add(id);
         makers.set(id, "accessor");
+      }
+    };
+
+    /** Adds the accessor `node` declares, if any. Once `makers` is complete: an import may come last. */
+    const declareAccessor = (node: VariableDeclarator) => {
+      if (node.init?.type !== "CallExpression") return;
+      const callee = (node.init as CallExpression).callee;
+      const made = callee.type === "Identifier" ? declarations(context, callee).map((d) => makers.get(d)).find(Boolean) : undefined;
+      if (made === "pair" && node.id.type === "ArrayPattern") {
+        const first = (node.id as Node & { elements: (Node | null)[] }).elements[0];
+        if (first?.type === "Identifier") accessors.add(first);
+      } else if (
+        node.id.type === "Identifier" &&
+        (made === "accessor" || isLiveQueryMember(callee) || (callee.type === "MemberExpression" && SOURCES.has(calleeName(node.init) ?? "")))
+      ) {
+        accessors.add(node.id);
       }
     };
 
@@ -303,18 +325,7 @@ const noReadAfterAwait = {
       },
       VariableDeclarator(node: VariableDeclarator) {
         declareLiveQuery(node);
-        if (node.init?.type !== "CallExpression") return;
-        const callee = (node.init as CallExpression).callee;
-        const made = callee.type === "Identifier" ? declarations(context, callee).map((d) => makers.get(d)).find(Boolean) : undefined;
-        if (made === "pair" && node.id.type === "ArrayPattern") {
-          const first = (node.id as Node & { elements: (Node | null)[] }).elements[0];
-          if (first?.type === "Identifier") accessors.add(first);
-        } else if (
-          node.id.type === "Identifier" &&
-          (made === "accessor" || isLiveQueryMember(callee) || (callee.type === "MemberExpression" && SOURCES.has(calleeName(node.init) ?? "")))
-        ) {
-          accessors.add(node.id);
-        }
+        variables.push(node);
       },
       AwaitExpression(node: Node) {
         pauses.push({ node, end: node.range![1] }); // what it awaits is read before the pause
@@ -336,6 +347,7 @@ const noReadAfterAwait = {
       },
       // At the end: an accessor may be declared after the function that reads it.
       "Program:exit"() {
+        variables.forEach(declareAccessor);
         for (const { node, name, direct } of calls) {
           // `items$`: the usual name of a table accessor, often imported from another file.
           const known = () => declarations(context, (node as CallExpression).callee).some((d) => accessors.has(d));
