@@ -12,6 +12,7 @@ import {
   liveStream,
   type LiveQueryRetry,
   type LiveState,
+  type LiveTask,
   type LiveUpdate,
   type ReactivlyOptions,
 } from "../src/index.js";
@@ -229,6 +230,15 @@ describe("createReactivly", () => {
 });
 
 describe("the options of createReactivly", () => {
+  it("the action of a task gets `{ value, signal }`", async () => {
+    const [n] = createSignal(1);
+    const action = vi.fn();
+    const task = createReactivly().createLiveTask(n, action);
+    await vi.waitFor(() => expect(action).toHaveBeenCalled());
+    expect(action.mock.calls).toEqual([[{ value: 1, signal: expect.any(AbortSignal) }]]);
+    await task.stop();
+  });
+
   it("a `signal` and a `patch` can come from a class, as that of a Request", async () => {
     const { liveStream } = createReactivly();
     const [rows, setRows] = createSignal<Row[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }]);
@@ -303,6 +313,12 @@ describe("the types of createReactivly", () => {
     expectTypeOf(app.liveStream).toEqualTypeOf<typeof liveStream>();
     expectTypeOf(app.createLiveQuery).toEqualTypeOf<typeof createLiveQuery>();
     expectTypeOf(app.createLiveTask).toEqualTypeOf<typeof createLiveTask>();
+    const task = () =>
+      app.createLiveTask(rows, ({ value, signal }) => {
+        expectTypeOf(value).toEqualTypeOf<Row[]>();
+        expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
+      });
+    expectTypeOf(task).returns.toEqualTypeOf<LiveTask>();
     const query = app.createLiveQuery(async (min: number, name?: string) => [{ min, name }]);
     expectTypeOf(query).parameters.toEqualTypeOf<[min: number, name?: string]>();
     expectTypeOf(query).returns.toEqualTypeOf<{ min: number; name: string | undefined }[]>();

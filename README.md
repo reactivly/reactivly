@@ -520,7 +520,7 @@ Runs an async action on the server at each change, without a client: empty an ou
 ```ts
 const outbox = createLiveTask(
   listener.table(emails),                     // the source: changes at each NOTIFY
-  async (_, { signal }) => {                  // the action: gets the value of the source
+  async ({ signal }) => {                     // the action: gets `{ value, signal }`
     while (await sendNext(signal));
   },
   { retry: true, onError: (error) => logger.error(error) },
@@ -544,6 +544,7 @@ await outbox.stop();
 - **An email can be sent twice**: when the server stops between `send` and the commit, or the commit fails. If your provider takes an idempotency key, give it the id of the row.
 - A server that dies while it sends leaves its row to the others, but nothing tells them. If the next write may be long to come, also run the task on a timer: `createLiveTask(() => (tick(), listener.table(emails)()), …)`, with the [`tick` signal](#createlivequeryfn-options--reactivlycore) set every minute.
 - `source` is a reactive read: a signal, `listener.table()`, `listener.channel()`, `() => due()` for a live query. It is followed, and may be read more than once. What the action reads is not followed.
+- The action gets one object: `value`, the latest value of the source, and `signal`, aborted by `stop()`.
 - The action runs as soon as the source has a value, then at each change of what it reads, even if the value is the same. It can also run when nothing changed (the listener is ready, or has reconnected: something may have been missed). So it must look for the work in the data, and bear having none. For fewer runs, give a live query, which does not change when its result is the same, or a `createMemo`.
 - **One run at a time**, never dropped for a newer one. The changes that arrive during a run make one more, with the latest value.
 - While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.

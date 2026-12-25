@@ -28,7 +28,7 @@ function setup<T>(source: () => T, options: LiveTaskOptions = {}) {
   const errors: unknown[] = [];
   const task = createLiveTask(
     source,
-    (value, { signal }) => new Promise<void>((end, fail) => (ends.push(end), runs.push({ value, signal, end, fail }))),
+    ({ value, signal }) => new Promise<void>((end, fail) => (ends.push(end), runs.push({ value, signal, end, fail }))),
     { onError: (error) => errors.push(error), ...options }
   );
   tasks.push(task);
@@ -70,7 +70,7 @@ describe("createLiveTask", () => {
   it("a change right when a run ends is not lost", async () => {
     const [n, setN] = createSignal(0);
     const seen: number[] = [];
-    tasks.push(createLiveTask(n, async (value) => void seen.push(value)));
+    tasks.push(createLiveTask(n, async ({ value }) => void seen.push(value)));
     for (let i = 1; i <= 200; i++) {
       setN(i);
       for (let j = 0; j < i % 7; j++) await Promise.resolve();
@@ -129,7 +129,7 @@ describe("createLiveTask", () => {
     const [n, setN] = createSignal(0);
     const seen: number[] = [];
     tasks.push(
-      createLiveTask(n, (value) => {
+      createLiveTask(n, ({ value }) => {
         seen.push(value);
         if (value < 3) flush(() => setN(value + 1));
       })
@@ -147,7 +147,7 @@ describe("createLiveTask", () => {
       for await (const s of liveStream(slow, { signal: ctrl.signal })) void s;
     })();
     const seen: number[] = [];
-    tasks.push(createLiveTask(n, (value) => void seen.push(value)));
+    tasks.push(createLiveTask(n, ({ value }) => void seen.push(value)));
     await settle();
     setN(1);
     await settle();
@@ -186,7 +186,7 @@ describe("createLiveTask", () => {
       const error = new Error("down");
       const seen: number[] = [];
       tasks.push(
-        createLiveTask(n, (value) => {
+        createLiveTask(n, ({ value }) => {
           seen.push(value);
           if (value === 1) throw error;
         })
@@ -435,7 +435,7 @@ describe("createLiveTask", () => {
       const [n] = createSignal(1);
       const seen: string[] = [];
       let end = () => {};
-      const self: LiveTask = createLiveTask(n, async (_, { signal }) => {
+      const self: LiveTask = createLiveTask(n, async ({ signal }) => {
         void self.stop().then(() => seen.push("stopped"));
         seen.push(`aborted: ${signal.aborted}`);
         await new Promise<void>((resolve) => (end = resolve));
@@ -544,10 +544,12 @@ describe("createLiveTask", () => {
 
   it("infers the value, and has no `attempts`", () => {
     const Types = () => {
-      createLiveTask(() => [{ id: 1 }], async (rows, call) => {
-        expectTypeOf(rows).toEqualTypeOf<{ id: number }[]>();
-        expectTypeOf(call.signal).toEqualTypeOf<AbortSignal>();
+      createLiveTask(() => [{ id: 1 }], async ({ value, signal }) => {
+        expectTypeOf(value).toEqualTypeOf<{ id: number }[]>();
+        expectTypeOf(signal).toEqualTypeOf<AbortSignal>();
       });
+      // @ts-expect-error one argument: the value and the signal are in the same object
+      createLiveTask(() => 1, (value, { signal }) => void [value, signal]);
       // @ts-expect-error no reader to give the error to
       createLiveTask(() => 1, () => {}, { retry: { attempts: 3 } });
     };
