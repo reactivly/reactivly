@@ -475,17 +475,54 @@ export default [reactivly.configs.recommended];
 another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
 `eslint-plugin-solid` makes the same check; it does not know live queries.
 
+### `createLiveTask(source, action, options?)` — `@reactivly/core`
+
+Runs an async action on the server at each change, without a client: empty an outbox, update an index, clear a cache.
+
+```ts
+const outbox = createLiveTask(
+  listener.table(emails),                     // the source: changes at each NOTIFY
+  async (_, { signal }) => {                  // the action: gets the value of the source
+    while (await sendNext(signal));
+  },
+  { retry: true, onError: (error) => logger.error(error) },
+);
+
+/** Sends one email. The row is locked meanwhile: another server takes the next one. */
+const sendNext = (signal: AbortSignal) =>
+  db.transaction(async (tx) => {
+    const [email] = await tx.select().from(emails).where(isNull(emails.sentAt)).limit(1).for("update", { skipLocked: true });
+    if (!email || signal.aborted) return false;
+    await send(email);
+    await tx.update(emails).set({ sentAt: new Date() }).where(eq(emails.id, email.id));
+    return true;
+  });
+
+// when the server stops
+await outbox.stop();
+```
+
+- **Each server runs its own task.** With several, the database shares the work: `FOR UPDATE SKIP LOCKED`, as above. Without it, each email is sent once per server.
+- `source` is a reactive read: a signal, `listener.table()`, `listener.channel()`, `() => due()` for a live query. It is followed, and may be read more than once. What the action reads is not followed.
+- The action runs as soon as the source has a value, then at each change of what it reads, even if the value is the same. It can also run when nothing changed (the listener is ready, or has reconnected: something may have been missed). So it must look for the work in the data, and bear having none. For fewer runs, give a live query, which does not change when its result is the same, or a `createMemo`.
+- **One run at a time**, never dropped for a newer one. The changes that arrive during a run make one more, with the latest value.
+- While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
+- `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
+- `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
+- `stop()` aborts `signal`, cancels the waiting retry, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+
 ### `liveStats()` — `@reactivly/core`
 
 What the process is doing, for a health route or a metrics timer. Reading it costs nothing.
 
 ```ts
-liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3 }
+liveStats();       // { subscriptions: 812, queries: 34, runs: 51230, errors: 3, retries: 3, tasks: 1, taskRuns: 87, … }
 listener.stats();  // { channels: 12, reconnects: 1 }
 ```
 
 - `subscriptions`: `live()` streams open now. `queries`: live queries read now, one per value of the arguments.
 - `runs`, `errors`, `retries`: runs of live queries since the start, those that failed, and those made by `retry`.
+- `tasks`, `taskRuns`, `taskErrors`, `taskRetries`: the same for the tasks of `createLiveTask`, counted apart.
 - `listener.stats()` (Postgres, MySQL, SQLite): tables and channels observed now, and how many times the source came back after a failure.
 
 ### `dropSlowClients(clients, options?)` — `@reactivly/core`
@@ -671,6 +708,7 @@ Everything else is plain Solid:
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
 | A result that changes with time | A signal set by a timer ([`createLiveQuery`](#createlivequeryfn-options--reactivlycore)) |
 | A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
+| Do something at each change, without a client | [`createLiveTask(source, action)`](#createlivetasksource-action-options--reactivlycore) |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |
 | Per-client state over SSE, or across reconnections | `createSessions(create)`, then `sessions.hold(id, signal)` per request |

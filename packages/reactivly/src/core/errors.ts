@@ -25,7 +25,7 @@ const told = new WeakSet<object>();
 export function tell(onError: (error: unknown) => unknown, error: unknown): void {
   if (isObject(error)) told.add(error);
   void (async () => onError(error))().catch((failure: unknown) =>
-    console.error("[reactivly] createLiveQuery: `onError` failed:", failure)
+    console.error("[reactivly] `onError` failed:", failure)
   );
 }
 
