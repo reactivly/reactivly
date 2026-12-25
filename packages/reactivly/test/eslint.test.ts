@@ -30,6 +30,7 @@ describe("reactivly/live-query-at-module-level", () => {
     ["aliased", `import { createLiveQuery as q } from "./reactivly";`, "q"],
     ["in the same file", `import { createReactivly } from "@reactivly/core"; const { createLiveQuery: q } = createReactivly();`, "q"],
     ["as a property", `import { app } from "./reactivly";`, "app.createLiveQuery"],
+    ["as a property between quotes", `import { app } from "./reactivly";`, `app["createLiveQuery"]`],
   ])("knows that of createReactivly, %s", (_, head, name) => {
     expect(lint(`${head} export const posts = ${name}(async () => 1);`)).toEqual([]);
     expect(lint(`${head} const session = () => ${name}(async () => 1);`)).toEqual(["reactivly/live-query-at-module-level"]);
@@ -39,6 +40,21 @@ describe("reactivly/live-query-at-module-level", () => {
       "reactivly/no-read-after-await",
       "reactivly/no-read-after-await",
     ]);
+  });
+
+  it("knows a name declared after the function that uses it", () => {
+    expect(lint(`const session = () => q(async () => 1); const { createLiveQuery: q } = createReactivly();`)).toEqual([
+      "reactivly/live-query-at-module-level",
+    ]);
+  });
+
+  it.each([
+    ["a computed property", `const createLiveQuery = "run"; const f = () => app[createLiveQuery](1);`],
+    ["a computed destructuring", `const createLiveQuery = "run"; const { [createLiveQuery]: q } = app; const f = () => q(1);`],
+    ["the same name in another function", `function a(app) { const { createLiveQuery: q } = app; } function b(q) { return q(1); }`],
+    ["a parameter with the name of the import", `import { createLiveQuery } from "./reactivly"; const f = (createLiveQuery) => createLiveQuery(1);`],
+  ])("ignores %s", (_, code) => {
+    expect(lint(code)).toEqual([]);
   });
 
   it("ignores a createLiveQuery that is neither imported nor destructured", () => {

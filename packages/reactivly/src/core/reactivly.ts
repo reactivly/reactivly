@@ -1,6 +1,5 @@
-import { live, liveStream, type LiveOptions } from "./live.js";
-import { createLiveQuery, type LiveQueryOptions } from "./query.js";
-import type { RetryOptions } from "./runner.js";
+import { live, liveStream, type LiveOptions, type LiveStreamOptions } from "./live.js";
+import { createLiveQuery, type LiveQueryOptions, type LiveQueryRetry } from "./query.js";
 import { createLiveTask, type LiveTaskOptions } from "./task.js";
 
 /** The defaults of each function: those of one never apply to another. */
@@ -21,25 +20,31 @@ export interface Reactivly {
   createLiveTask: typeof createLiveTask;
 }
 
-type Retry = boolean | RetryOptions | undefined;
+// Options are read one by one, not spread: what an object gets from its class would be lost (the
+// `signal` of a `Request`). `satisfies` fails when an option is added and forgotten here.
+
+type Retry = LiveQueryOptions["retry"];
 
 /** The `retry` of one call: `true` turns on that of the application, an object completes it. */
 function mergeRetry(base: Retry, own: Retry): Retry {
   if (own === undefined) return base;
   if (!own) return false;
   if (own === true) return base || true;
-  const given = Object.entries(own).filter(([, value]) => value !== undefined);
-  return { ...(typeof base === "object" ? base : {}), ...Object.fromEntries(given) };
+  const from: LiveQueryRetry = typeof base === "object" ? base : {};
+  return {
+    minDelay: own.minDelay ?? from.minDelay,
+    maxDelay: own.maxDelay ?? from.maxDelay,
+    attempts: own.attempts ?? from.attempts,
+    when: own.when?.bind(own) ?? from.when,
+  } satisfies Record<keyof LiveQueryRetry, unknown>;
 }
 
-/** `retry` and `onError`, as given to a query or a task, completed by the defaults. */
-function merge<O extends LiveQueryOptions | LiveTaskOptions>(base: O | undefined, own: O | undefined): O {
-  return {
-    ...own,
-    retry: mergeRetry(base?.retry, own?.retry),
-    onError: own?.onError ?? base?.onError,
-  } as O;
-}
+/** The options of a query or a task, completed by the defaults. */
+const merge = (base: LiveQueryOptions, own: LiveQueryOptions | LiveTaskOptions = {}) =>
+  ({
+    retry: mergeRetry(base.retry, own.retry),
+    onError: own.onError ?? base.onError,
+  }) satisfies Record<keyof LiveQueryOptions | keyof LiveTaskOptions, unknown>;
 
 /**
  * `live`, `liveStream`, `createLiveQuery` and `createLiveTask` with the default options of an
@@ -59,15 +64,22 @@ function merge<O extends LiveQueryOptions | LiveTaskOptions>(base: O | undefined
  * Two calls are independent, and the functions exported by `@reactivly/core` never change.
  */
 export function createReactivly(options: ReactivlyOptions = {}): Reactivly {
-  const { query, task } = options;
+  // Copies: changing `options` later does nothing.
+  const query = merge({}, options.query);
+  const task = merge({}, options.task);
   const formatError = options.live?.formatError;
+  type Own = LiveStreamOptions & { patch?: unknown };
   /** The options of a stream: only `formatError` has a default. */
-  const streamed = <O extends LiveOptions>(own: O | undefined) =>
-    ({ ...own, formatError: own?.formatError ?? formatError }) as O;
+  const streamed = (own: Own = {}) =>
+    ({
+      signal: own.signal,
+      patch: own.patch,
+      formatError: own.formatError ?? formatError,
+    }) satisfies Record<keyof Own, unknown> as LiveStreamOptions;
 
   return {
-    live: ((read: Parameters<typeof live>[0], own?: LiveOptions) => live(read, streamed(own))) as typeof live,
-    liveStream: ((fn: () => unknown, own?: LiveOptions) => liveStream(fn, streamed(own))) as typeof liveStream,
+    live: ((read: Parameters<typeof live>[0], own?: Own) => live(read, streamed(own))) as typeof live,
+    liveStream: ((fn: () => unknown, own?: Own) => liveStream(fn, streamed(own))) as typeof liveStream,
     createLiveQuery: (fn, own) => createLiveQuery(fn, merge(query, own)),
     createLiveTask: (source, action, own) => createLiveTask(source, action, merge(task, own)),
   };

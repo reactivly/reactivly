@@ -67,6 +67,20 @@ describe("the retry of createReactivly", () => {
     expect(await runsBeforeError({ query: { retry: false } }, retry)).toBe(3);
   });
 
+  it("can come from a class, with its own `when`", async () => {
+    class Retry {
+      minDelay = 1;
+      constructor(readonly final: boolean) {}
+      when() {
+        return !this.final;
+      }
+    }
+    expect(await runsBeforeError({ query: { retry } }, new Retry(true))).toBe(1);
+    expect(await runsBeforeError({ query: { retry } }, new Retry(false))).toBe(3);
+    expect(await runsBeforeError({ query: { retry: new Retry(true) } }, { attempts: 3 })).toBe(1);
+    expect(await runsBeforeError({ query: { retry: new Retry(false) } }, { attempts: 3 })).toBe(3);
+  });
+
   it("`true` turns it on, `false` off", async () => {
     expect(await runsBeforeError({ query: { retry } }, true)).toBe(3);
     expect(await runsBeforeError({ query: { retry } }, false)).toBe(1);
@@ -211,6 +225,48 @@ describe("createReactivly", () => {
     expect(await next(stream, "patch")).toMatchObject({ patch: { key: "id", removed: [1] } });
     ctrl.abort();
     expect(await stream.next()).toEqual({ done: true, value: undefined });
+  });
+});
+
+describe("the options of createReactivly", () => {
+  it("a `signal` and a `patch` can come from a class, as that of a Request", async () => {
+    const { liveStream } = createReactivly();
+    const [rows, setRows] = createSignal<Row[]>([{ id: 1, name: "a" }, { id: 2, name: "b" }]);
+    const ctrl = new AbortController();
+    const stream = liveStream(rows, new Request("http://localhost", { signal: ctrl.signal }) as { signal: AbortSignal });
+    await next(stream);
+    const end = stream.next();
+    ctrl.abort();
+    expect(await end).toEqual({ done: true, value: undefined });
+
+    class Options {
+      get patch() {
+        return "id" as const;
+      }
+    }
+    const patches = liveStream(rows, new Options());
+    await next(patches);
+    setRows((list) => list.slice(1));
+    expect(await next(patches, "patch")).toMatchObject({ patch: { removed: [1] } });
+    await patches.return();
+  });
+
+  it("are read once: changing them later does nothing", async () => {
+    const early = vi.fn();
+    const late = vi.fn();
+    const retry = { minDelay: 1, attempts: 2 };
+    const query = { retry, onError: early };
+    const { createLiveQuery, liveStream } = createReactivly({ query });
+    retry.attempts = 4;
+    query.onError = late;
+    const failing = createLiveQuery(async (): Promise<number> => {
+      throw new Error("down");
+    });
+    const stream = liveStream(() => failing(), { formatError: () => ({ message: "" }) });
+    await next(stream, "error");
+    expect(early).toHaveBeenCalledTimes(2);
+    expect(late).not.toHaveBeenCalled();
+    await stream.return();
   });
 });
 
