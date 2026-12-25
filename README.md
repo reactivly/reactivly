@@ -600,7 +600,8 @@ before. A change means "read your data again", not that a notification arrived.
 The table needs a trigger to tell what is written. `notifyTriggerSql(table)` returns its SQL: run it once per table, in a
 migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
 `channelFor(table)` gives the channel name, `<table>_changes`. A Drizzle table of a `pgSchema("chat")` works too: its
-channel is `chat.<table>_changes`.
+channel is `chat.<table>_changes`. Name the table the same way in the migration and in `listener.table()`: with the
+Drizzle table on one side and `"messages"` on the other, the channels differ, and the writes are missed without an error.
 
 #### Only the rows of one user, or one room
 

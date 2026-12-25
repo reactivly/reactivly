@@ -307,6 +307,28 @@ describe("listener.table(table, { by, value })", () => {
     );
   });
 
+  it("tells every write of a foreign table, even next to tables named as the rows of a trigger", async () => {
+    const { hostname, port, pathname, username, password } = new URL(server.connectionString);
+    const text = (value: string) => `'${decodeURIComponent(value).replaceAll("'", "''")}'`;
+    await query("CREATE TABLE stored (id int); CREATE EXTENSION postgres_fdw");
+    await query(`CREATE SERVER itself FOREIGN DATA WRAPPER postgres_fdw
+      OPTIONS (host ${text(hostname)}, port ${text(port)}, dbname ${text(pathname.slice(1))})`);
+    await query(`CREATE USER MAPPING FOR CURRENT_USER SERVER itself OPTIONS (user ${text(username)}, password ${text(password)})`);
+    await query("CREATE FOREIGN TABLE away (id int) SERVER itself OPTIONS (table_name 'stored')");
+    await query(notifyTriggerSql("away"));
+    await query("CREATE TABLE reactivly_new (id int); CREATE TABLE reactivly_old (id int)");
+    try {
+      const one = await reader("id", 1, "away");
+      for (const write of ["INSERT INTO away VALUES (1)", "UPDATE away SET id = 2", "DELETE FROM away"]) {
+        await query(write);
+        expect([write, ...(await counts(one))]).toEqual([write, 1]);
+      }
+      await one.stop();
+    } finally {
+      await query("DROP TABLE reactivly_new, reactivly_old");
+    }
+  });
+
   it("refuses values and columns it cannot follow", () => {
     expect(() => listener.table(messages, { by: "owner_id", value: undefined as never })).toThrow(TypeError);
     expect(() => listener.table(messages, { by: "owner_id", value: "a\0b" })).toThrow(/null character/);

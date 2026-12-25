@@ -284,9 +284,11 @@ describe("with the source of a client", () => {
       connect: () => (input: unknown) => (inputs.push(input), { unsubscribe: () => {} }),
     });
     const source = (input: unknown) => client.source("byId", (call) => call, input) as LiveClientSource<string>;
+    const others = [1, "1", { "reactivly:bigint": "1" }, { n: "1", bigint: true }, { bigint: true, n: "1" }];
+    const all = [...others.flatMap((other) => [1n, other]), { id: 1n }, { id: others[3] }];
     const { render } = mountSource(source(1n));
-    for (const input of [1n, 1, "1", { id: 1n }]) render(source(input));
-    expect(inputs).toEqual([1n, 1, "1", { id: 1n }]);
+    for (const input of all) render(source(input));
+    expect(inputs).toEqual(all);
   });
 
   it("the same name in another client is another subscription", () => {

@@ -122,7 +122,9 @@ DECLARE
   payload text := '';
 BEGIN
   BEGIN
-    IF TG_OP = 'INSERT' THEN
+    IF TG_NARGS > 0 THEN
+      payload := ''; -- a foreign table: see its triggers
+    ELSIF TG_OP = 'INSERT' THEN
       ${tell(NEW, content(NEW))}
     ELSIF TG_OP = 'UPDATE' THEN
       ${tell(NEW, `${content(OLD)} UNION ALL ${content(NEW)}`)}
@@ -155,17 +157,13 @@ END;
 `;
   const trigger = (operation: string) => quoteIdent(fit(`${base}_${operation.toLowerCase()}`));
   const drop = (operation: string) => `DROP TRIGGER IF EXISTS ${trigger(operation)} ON ${on};`;
-  const create = (operation: string, referencing = "") => [
-    `CREATE TRIGGER ${trigger(operation)} AFTER ${operation} ON ${on} `,
-    referencing,
-    `FOR EACH STATEMENT EXECUTE FUNCTION ${fn}()`,
-  ];
+  const create = (operation: string) => `CREATE TRIGGER ${trigger(operation)} AFTER ${operation} ON ${on} `;
+  const call = (argument = "") => `FOR EACH STATEMENT EXECUTE FUNCTION ${fn}(${argument})`;
   // PostgreSQL refuses REFERENCING on a foreign table: its trigger cannot read the rows, and tells
-  // every reader.
-  const execute = (operation: string, referencing: string) => {
-    const [before, rows, after] = create(operation, referencing).map(quoteLiteral);
-    return `  EXECUTE ${before} || CASE WHEN is_foreign THEN '' ELSE ${rows} END || ${after};`;
-  };
+  // every reader. The argument says so to the function, which must not look for the rows: a table of
+  // the user could have their name.
+  const execute = (operation: string, referencing: string) =>
+    `  EXECUTE ${quoteLiteral(create(operation))} || CASE WHEN is_foreign THEN ${quoteLiteral(call("'foreign'"))} ELSE ${quoteLiteral(referencing + call())} END;`;
   const triggers = `
 DECLARE
   is_foreign boolean := (SELECT relkind = 'f' FROM pg_catalog.pg_class WHERE oid = ${quoteLiteral(on)}::regclass);
@@ -180,7 +178,7 @@ DROP TRIGGER IF EXISTS ${quoteIdent(`${tableName(table)}_changes_trigger`)} ON $
 CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
 ${["INSERT", "UPDATE", "DELETE", "TRUNCATE"].map(drop).join("\n")}
 DO ${dollar(triggers)};
-${create("TRUNCATE").join("")};`;
+${create("TRUNCATE")}${call()};`;
 }
 
 /** `text`, dollar-quoted. */

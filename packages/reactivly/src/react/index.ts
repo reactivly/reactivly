@@ -33,12 +33,13 @@ const loading = { status: "loading" } as const;
 
 /**
  * The same text for the same content, whatever the order of the properties (as TanStack Query, which
- * refuses a bigint).
+ * refuses a bigint). A bigint is written as an object whose properties are not sorted: no other value
+ * gives this text.
  */
 const hashKey = (key: readonly unknown[]) =>
   JSON.stringify(key, (_, value: unknown) =>
     typeof value === "bigint"
-      ? { "reactivly:bigint": String(value) } // neither the number nor the string
+      ? { n: String(value), bigint: true }
       : value !== null && typeof value === "object" && !Array.isArray(value)
         ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
         : value
