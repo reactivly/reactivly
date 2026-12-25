@@ -10,7 +10,9 @@ import {
 type Row = { id: number; name: string };
 const ready = <T>(value: T, refreshing = false): LiveState<T> => ({ status: "ready", value, refreshing });
 const failed = (message: string, value?: unknown) =>
-  value === undefined ? { status: "error", error: { message } } : { status: "error", error: { message }, value };
+  value === undefined
+    ? { status: "error", error: { message, lost: true } }
+    : { status: "error", error: { message, lost: true }, value };
 
 /** A transport driven by hand: every subscription started, on which connection. */
 function setup<T = number>(options: Partial<LiveClientOptions<number>> = {}) {
@@ -93,7 +95,7 @@ describe("createLiveClient", () => {
     last().on.onData({ status: "error", error: { message: "down" } });
     last().on.onData(ready([{ id: 1, name: "a" }]));
     const rows = [{ id: 1, name: "a" }];
-    expect(states).toEqual([{ status: "loading" }, ready(rows), failed("down", rows), ready(rows)]);
+    expect(states).toEqual([{ status: "loading" }, ready(rows), { status: "error", error: { message: "down" }, value: rows }, ready(rows)]);
     expect((states[3] as { value: Row[] }).value).toBe((states[1] as { value: Row[] }).value);
   });
 

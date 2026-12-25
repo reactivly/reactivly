@@ -5,13 +5,14 @@ import {
   createLiveStore,
   type AnyLiveUpdate,
   type LiveClientRetry,
+  type LiveClientSource,
   type LiveSource,
   type LiveStore,
   type LiveValue,
 } from "../client/index.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
-export type { AnyLiveUpdate, LiveClientRetry, LiveSource, LiveValue } from "../client/index.js";
+export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveSource, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
 export interface UseLiveOptions {
@@ -48,17 +49,24 @@ const hashKey = (key: readonly unknown[]) =>
  *   queryKey: orpc.posts.experimental_liveKey(),
  *   subscribe: ({ signal }) => client.posts(undefined, { signal }),
  * });
+ *
+ * // On the connection of a `createLiveClient`, which decides when to start again:
+ * const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
  * ```
  */
-export function useLive<U extends AnyLiveUpdate>(
-  source: LiveSource<U>,
+export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveState<T>;
+export function useLive<U extends AnyLiveUpdate>(source: LiveSource<U>, options?: UseLiveOptions): LiveState<LiveValue<U>>;
+export function useLive<T>(
+  source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
   options: UseLiveOptions = {}
-): LiveState<LiveValue<U>> {
-  type T = LiveValue<U>;
+): LiveState<T> {
   const id = source.enabled === false ? undefined : hashKey(source.queryKey);
   const create = (initial?: LiveState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
-    store: createLiveStore(source, { retry: options.retry, initial }),
+    store:
+      "follow" in source
+        ? createLiveStore(source, { initial })
+        : (createLiveStore(source, { retry: options.retry, initial }) as LiveStore<T>),
   });
   const [kept, keep] = useState(() => create());
   let current = kept;
