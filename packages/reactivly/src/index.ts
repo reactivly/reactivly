@@ -16,6 +16,8 @@ export { createLiveQuery } from "./core/query.js";
 export type { LiveQuery, LiveQueryKey, LiveQueryOptions, LiveQueryRetry } from "./core/query.js";
 export { createLiveTask } from "./core/task.js";
 export type { LiveTask, LiveTaskCall, LiveTaskOptions, LiveTaskRetry } from "./core/task.js";
+export { createReactivly } from "./core/reactivly.js";
+export type { Reactivly, ReactivlyOptions } from "./core/reactivly.js";
 export { dropSlowClients } from "./core/slow.js";
 export type { DropSlowClientsOptions, SlowSocket } from "./core/slow.js";
 export { liveStats } from "./core/stats.js";

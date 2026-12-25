@@ -509,7 +509,8 @@ export default [reactivly.configs.recommended];
 
 `no-read-after-await` knows the accessors declared in the file (`createSignal`, `createMemo`, `createLiveQuery`,
 `watchFile`, `listener.table()`, `listener.channel()`) and any name ending with `$`. Name the others, imported from
-another file, with `["warn", { accessors: ["counter"] }]`. For memos, the `solid/reactivity` rule of
+another file, with `["warn", { accessors: ["counter"] }]`. Both rules also know the `createLiveQuery` of
+[`createReactivly`](#createreactivlyoptions--reactivlycore), by its name, whatever file exports it. For memos, the `solid/reactivity` rule of
 `eslint-plugin-solid` makes the same check; it does not know live queries.
 
 ### `createLiveTask(source, action, options?)` — `@reactivly/core`
@@ -549,6 +550,36 @@ await outbox.stop();
 - `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
 - `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
 - `stop()` aborts `signal`, cancels the waiting retry, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+
+### `createReactivly(options?)` — `@reactivly/core`
+
+Default settings of an application: `live`, `liveStream`, `createLiveQuery` and `createLiveTask`, with options given
+once. Useful from several queries on, when they repeat the same options; not needed to start.
+
+```ts
+// reactivly.ts
+import { createReactivly } from "@reactivly/core";
+
+export const { live, liveStream, createLiveQuery, createLiveTask } = createReactivly({
+  query: {
+    retry: { minDelay: 1000, maxDelay: 15_000, attempts: 10, when: (error) => !isRefusal(error) },
+    onError: (error) => logger.error(error),
+  },
+  task: { onError: (error) => logger.error(error) },
+  live: { formatError: (error) => ({ message: isRefusal(error) ? error.message : "Server error" }) },
+});
+
+// elsewhere: the same signatures, options included
+import { createLiveQuery, live } from "./reactivly";
+
+const posts = createLiveQuery((min: number) => readPosts(min));
+const slow = createLiveQuery(readRanking, { retry: { attempts: 3 } }); // the rest of `retry` is kept
+```
+
+- `query` is for `createLiveQuery`, `task` for `createLiveTask`, `live` for `live` and `liveStream`. The `retry` of queries does not turn on that of tasks.
+- An option given to a function wins over its default. `onError` and `formatError` replace it: only one is called. `undefined` keeps the default.
+- `retry`: an object completes the default field by field, `true` turns it on (or that of the library, without one), `false` turns it off.
+- Not a global setting: two calls are independent, and the functions imported from `@reactivly/core` keep their own behaviour. Import them from your file instead.
 
 ### `liveStats()` — `@reactivly/core`
 
@@ -747,6 +778,7 @@ Everything else is plain Solid:
 | Query a database | `createLiveQuery(async (...args) => …)` at module level, read with the client's arguments |
 | A result that changes with time | A signal set by a timer ([`createLiveQuery`](#createlivequeryfn-options--reactivlycore)) |
 | A database that fails now and then | `createLiveQuery(fn, { retry: true })` |
+| The same options for every query or procedure | [`createReactivly({ query, task, live })`](#createreactivlyoptions--reactivlycore) |
 | Do something at each change, without a client | [`createLiveTask(source, action)`](#createlivetasksource-action-options--reactivlycore) |
 | Global derived value shared by all clients | `createMemo(fn, { lazy: true })` — computed on first reader, disposed after the last |
 | Per-connection state | `createRoot((dispose) => ({ …, dispose }))`, `dispose()` when the connection closes |

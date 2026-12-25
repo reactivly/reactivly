@@ -25,7 +25,64 @@ describe("reactivly/live-query-at-module-level", () => {
     ).toEqual(["reactivly/live-query-at-module-level"]);
   });
 
-  it("ignores a createLiveQuery that does not come from @reactivly/core", () => {
+  it.each([
+    ["exported by a file of the application", `import { createLiveQuery } from "./reactivly";`, "createLiveQuery"],
+    ["aliased", `import { createLiveQuery as q } from "./reactivly";`, "q"],
+    ["in the same file", `import { createReactivly } from "@reactivly/core"; const { createLiveQuery: q } = createReactivly();`, "q"],
+    ["as a property", `import { app } from "./reactivly";`, "app.createLiveQuery"],
+    ["as a property between quotes", `import { app } from "./reactivly";`, `app["createLiveQuery"]`],
+  ])("knows that of createReactivly, %s", (_, head, name) => {
+    expect(lint(`${head} export const posts = ${name}(async () => 1);`)).toEqual([]);
+    expect(lint(`${head} const session = () => ${name}(async () => 1);`)).toEqual(["reactivly/live-query-at-module-level"]);
+    const late = `const [n] = createSignal(0); const other = ${name}(async () => 1);
+      ${name}(async () => { await db(); return n() + other(); });`;
+    expect(lint(`import { createSignal } from "@solidjs/signals"; ${head} ${late}`)).toEqual([
+      "reactivly/no-read-after-await",
+      "reactivly/no-read-after-await",
+    ]);
+  });
+
+  it("knows an alias that has a default value", () => {
+    const head = `const { createLiveQuery: q = other } = app;`;
+    expect(lint(`${head} const session = () => q(async () => 1);`)).toEqual(["reactivly/live-query-at-module-level"]);
+    expect(lint(`${head} const a = q(async () => 1); q(async () => { await db(); return a(); });`)).toEqual([
+      "reactivly/no-read-after-await",
+    ]);
+  });
+
+  it("ignores private methods of the same name", () => {
+    expect(
+      lint(`class A {
+              #createLiveQuery() {} #table() {}
+              m() { const a = this.#createLiveQuery(), b = this.#table(); return memo(async () => { await db(); return a() + b(); }); }
+            }
+            import { createMemo as memo } from "@solidjs/signals";`),
+    ).toEqual([]);
+  });
+
+  it("knows the accessors of a function imported at the end of the file", () => {
+    const code = `const a = q(async () => 1); q(async () => { await db(); return a(); });`;
+    const head = `import { createLiveQuery as q } from "./reactivly";`;
+    expect(lint(`${head} ${code}`)).toEqual(["reactivly/no-read-after-await"]);
+    expect(lint(`${code} ${head}`)).toEqual(["reactivly/no-read-after-await"]);
+  });
+
+  it("knows a name declared after the function that uses it", () => {
+    expect(lint(`const session = () => q(async () => 1); const { createLiveQuery: q } = createReactivly();`)).toEqual([
+      "reactivly/live-query-at-module-level",
+    ]);
+  });
+
+  it.each([
+    ["a computed property", `const createLiveQuery = "run"; const f = () => app[createLiveQuery](1);`],
+    ["a computed destructuring", `const createLiveQuery = "run"; const { [createLiveQuery]: q } = app; const f = () => q(1);`],
+    ["the same name in another function", `function a(app) { const { createLiveQuery: q } = app; } function b(q) { return q(1); }`],
+    ["a parameter with the name of the import", `import { createLiveQuery } from "./reactivly"; const f = (createLiveQuery) => createLiveQuery(1);`],
+  ])("ignores %s", (_, code) => {
+    expect(lint(code)).toEqual([]);
+  });
+
+  it("ignores a createLiveQuery that is neither imported nor destructured", () => {
     expect(lint(`const f = () => createLiveQuery(1);`)).toEqual([]);
   });
 });
