@@ -2,7 +2,7 @@
 import type { Accessor } from "@solidjs/signals";
 import { applyLiveUpdate } from "../client/index.js";
 import { liveStream, type LiveState, type LiveUpdate } from "../index.js";
-import { createChannels, tableAccessor, tableName, type TableRef } from "../shared/tables.js";
+import { createChannels, tableAccessor, tableName, tableSchema, type TableRef } from "../shared/tables.js";
 
 /** A column and a value, as given to `listener.table(table, { by, value })`. */
 export interface TestSourceTarget {
@@ -33,11 +33,12 @@ export interface TestSource {
 
 const CHANNEL = "channel";
 const TABLE = "table";
+const fullName = (table: TableRef) => [tableSchema(table), tableName(table)].filter((s) => s !== undefined).join(".");
 const nameOf = (table: TableRef, target?: TestSourceTarget) =>
   JSON.stringify(
     target
-      ? [TABLE, tableName(table), typeof target.by === "string" ? target.by : target.by.name, String(target.value)]
-      : [TABLE, tableName(table)]
+      ? [TABLE, fullName(table), typeof target.by === "string" ? target.by : target.by.name, String(target.value)]
+      : [TABLE, fullName(table)]
   );
 
 /**
@@ -67,7 +68,7 @@ export function createTestSource(): TestSource {
       channels.clear();
     },
     change(table, target) {
-      const name = tableName(table);
+      const name = fullName(table);
       for (const active of channels.active()) {
         const [kind, of, column] = JSON.parse(active) as string[];
         if (kind !== TABLE || of !== name) continue;

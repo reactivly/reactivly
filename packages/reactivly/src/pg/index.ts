@@ -1,12 +1,18 @@
 import pg from "pg";
 import type { Accessor } from "@solidjs/signals";
-import { anyChannel, byTriggerSql, valueChannel, type ColumnRef, type ColumnValue } from "./by.js";
+import {
+  channelFor,
+  dispatch,
+  listenedChannel,
+  notifyTriggerSql,
+  valueReaders,
+  type ColumnRef,
+  type ColumnValue,
+} from "./trigger.js";
 import {
   createChannels,
   quoteIdent,
-  quoteLiteral,
   tableAccessor,
-  tableName,
   type ListenerStats,
   type TableRef,
 } from "../shared/tables.js";
@@ -19,7 +25,7 @@ export type { HeartbeatOptions, ReconnectOptions, TableRef };
 export interface ListenClient {
   connect(): Promise<unknown>;
   query(sql: string): Promise<unknown>;
-  on(event: "notification", listener: (msg: { channel: string }) => void): unknown;
+  on(event: "notification", listener: (msg: { channel: string; payload?: string | undefined }) => void): unknown;
   on(event: "error", listener: (err: Error) => void): unknown;
   // An "end" event, as pg.Client emits when the server closes the connection, is listened to
   // when the client has one; "error" alone is enough.
@@ -58,34 +64,7 @@ export type PgListenerConfig = (
 
 export type { ColumnRef, ColumnValue, ListenerStats };
 
-/** Channel a table notifies on, as used by {@link notifyTriggerSql}. */
-export const channelFor = (table: TableRef) => `${tableName(table)}_changes`;
-
-/**
- * SQL creating a trigger that runs `NOTIFY <table>_changes` after every
- * insert, update, delete or truncate on the table. Run it once, in a migration.
- *
- * With `by`, the triggers notify the values of that column only, for
- * `listener.table(table, { by, value })`: the rows of one user, of one room. Several `by`, and the
- * one without, live side by side.
- */
-export function notifyTriggerSql(table: TableRef, options: { by?: ColumnRef } = {}): string {
-  if (options.by !== undefined) return byTriggerSql(table, options.by);
-  const name = tableName(table);
-  const channel = channelFor(table);
-  const fn = quoteIdent(`${channel}_notify`);
-  return `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS $$
-BEGIN
-  PERFORM pg_notify(${quoteLiteral(channel)}, TG_OP);
-  RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS ${quoteIdent(`${channel}_trigger`)} ON ${quoteIdent(name)};
-CREATE TRIGGER ${quoteIdent(`${channel}_trigger`)}
-AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON ${quoteIdent(name)}
-FOR EACH STATEMENT EXECUTE FUNCTION ${fn}();`;
-}
+export { channelFor, notifyTriggerSql };
 
 export interface PgListener {
   /**
@@ -100,7 +79,7 @@ export interface PgListener {
   table<T extends TableRef>(table: T): Accessor<T>;
   /**
    * The same, changing only when a row whose column `by` holds `value` changes (or held it, for an
-   * update). Needs the triggers of `notifyTriggerSql(table, { by })` with the same column.
+   * update). Needs nothing more than `notifyTriggerSql(table)`, for any column.
    *
    * ```ts
    * const inbox = createLiveQuery((user: string) => {
@@ -143,6 +122,8 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const reported = new WeakSet<ListenClient>();
   /** Answers each connection still owes. */
   const waiting = new WeakMap<ListenClient, number>();
+  /** The channels each connection LISTENs to: `active` once PostgreSQL has answered. */
+  const listening = new WeakMap<ListenClient, Map<string, { done: Promise<void>; active: boolean }>>();
 
   const inHeartbeat = <T>(answer: Promise<T>) =>
     inTime(answer, heartbeat?.timeout, "The PostgreSQL listener connection does not answer");
@@ -207,7 +188,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       if (lostFor !== undefined) throw lostFor;
       const c = makeClient();
       c.on("notification", (msg) => {
-        if (client === c) channels.notify(msg.channel);
+        if (client === c) dispatch(msg.channel, msg.payload, channels.active, channels.notify);
       });
       c.on("error", (err) => lost(c, err));
       try {
@@ -234,10 +215,35 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     return (connecting = attempt);
   };
 
-  /** LISTENs to a channel, unless its last reader left meanwhile (its UNLISTEN may have run first). */
-  const listen = async (c: ListenClient, name: string) => {
-    await ask(c, `LISTEN ${quoteIdent(name)}`);
-    if (!channels.active().includes(name)) await ask(c, `UNLISTEN ${quoteIdent(name)}`);
+  const isRead = (channel: string) => channels.active().some((name) => listenedChannel(name) === channel);
+
+  /**
+   * LISTENs to a channel, once for all the values followed on it, unless its last reader left
+   * meanwhile (its UNLISTEN may have run first).
+   */
+  const listen = (c: ListenClient, channel: string): Promise<void> => {
+    let all = listening.get(c);
+    if (!all) listening.set(c, (all = new Map()));
+    const known = all.get(channel);
+    if (known) return known.done;
+    const forget = () => {
+      if (all.get(channel) === entry) all.delete(channel);
+    };
+    const entry = { active: false, done: Promise.resolve() };
+    all.set(channel, entry);
+    entry.done = (async () => {
+      try {
+        await ask(c, `LISTEN ${quoteIdent(channel)}`);
+      } catch (err) {
+        forget();
+        throw err;
+      }
+      entry.active = true;
+      if (isRead(channel)) return;
+      forget();
+      await ask(c, `UNLISTEN ${quoteIdent(channel)}`);
+    })();
+    return entry.done;
   };
 
   /** Reconnects, listens to every channel read now, then re-runs every reader. */
@@ -247,7 +253,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     // Every channel read when the readers re-run, including those of readers that came meanwhile.
     const listened = new Set<string>();
     for (;;) {
-      const todo = channels.active().filter((name) => !listened.has(name));
+      const todo = [...new Set(channels.active().map(listenedChannel))].filter((name) => !listened.has(name));
       if (todo.length === 0) break;
       for (const name of todo) {
         await listen(c, name);
@@ -261,36 +267,40 @@ export function createPgListener(config: PgListenerConfig): PgListener {
 
   const channels = createChannels(
     {
-      async start(name) {
-        let c: ListenClient | undefined;
-        try {
-          const connected = connect();
-          c = client; // set at once: known even if it is lost before it is connected
-          c = await connected;
-          await listen(c, name);
-        } catch (err) {
-          // Lost meanwhile: the readers were told then, and the reconnection LISTENs to this
-          // channel too. A late answer of the old connection must not fail them again.
-          if (c && reported.has(c) && canReconnect && !closed) return;
-          if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
-          throw err;
-        }
+      start(name) {
+        const channel = listenedChannel(name);
+        // Already heard, for another value: nothing was missed, the readers need not run again.
+        if (client && listening.get(client)?.get(channel)?.active) return;
+        return (async () => {
+          let c: ListenClient | undefined;
+          try {
+            const connected = connect();
+            c = client; // set at once: known even if it is lost before it is connected
+            c = await connected;
+            await listen(c, channel);
+          } catch (err) {
+            // Lost meanwhile: the readers were told then, and the reconnection LISTENs to this
+            // channel too. A late answer of the old connection must not fail them again.
+            if (c && reported.has(c) && canReconnect && !closed) return;
+            if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
+            throw err;
+          }
+        })();
       },
       async stop(name) {
         if (channels.active().length === 0) retry.cancel();
-        if (client) await ask(client, `UNLISTEN ${quoteIdent(name)}`);
+        const channel = listenedChannel(name);
+        if (!client || isRead(channel)) return;
+        listening.get(client)?.delete(channel);
+        await ask(client, `UNLISTEN ${quoteIdent(channel)}`);
       },
     },
     { batch: config.batch ?? 10 }
   );
 
   return {
-    table: <T extends TableRef>(table: T, options?: { by: ColumnRef; value: ColumnValue }) => {
-      if (!options) return tableAccessor(table, channels.channel(channelFor(table)));
-      const one = channels.channel(valueChannel(table, options.by, options.value));
-      const any = channels.channel(anyChannel(table, options.by));
-      return tableAccessor(table, () => one() + any());
-    },
+    table: <T extends TableRef>(table: T, options?: { by: ColumnRef; value: ColumnValue }) =>
+      tableAccessor(table, channels.channel(options ? valueReaders(table, options.by, options.value) : channelFor(table))),
     channel: channels.channel,
     stats: channels.stats,
     async close() {

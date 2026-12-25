@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import net from "node:net";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
 import { createMemo } from "@solidjs/signals";
-import { pgTable, serial, text } from "drizzle-orm/pg-core";
+import { pgSchema, pgTable, serial, text } from "drizzle-orm/pg-core";
 import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
 import { channelFor, createPgListener, notifyTriggerSql, type ListenClient } from "../src/pg/index.js";
 import { settle, tick, until } from "./helpers/time.js";
@@ -25,8 +26,8 @@ class FakeClient implements ListenClient {
   async end() {
     this.ended = true;
   }
-  notify(channel: string) {
-    this.handlers.notification?.forEach((h) => h({ channel }));
+  notify(channel: string, payload?: string) {
+    this.handlers.notification?.forEach((h) => h({ channel, payload }));
   }
   fail(err: Error) {
     this.handlers.error?.forEach((h) => h(err));
@@ -82,7 +83,8 @@ describe("createPgListener", () => {
     expect(channelFor("orders")).toBe("orders_changes");
     expect(channelFor(items)).toBe("items_changes");
     expect(() => channelFor({})).toThrow(TypeError);
-    expect(notifyTriggerSql(items)).toContain(`pg_notify('items_changes', TG_OP)`);
+    expect(channelFor(pgSchema("chat").table("rooms", { id: serial("id") }))).toBe("chat.rooms_changes");
+    expect(notifyTriggerSql(items)).toContain(`pg_notify('items_changes',`);
     expect(notifyTriggerSql(items)).toContain(`ON "items"`);
   });
 
@@ -128,6 +130,34 @@ describe("createPgListener", () => {
 
     await listener.close();
     expect(client.ended).toBe(true);
+  });
+
+  it("LISTENs once for all the values of a table, until the last one leaves", async () => {
+    const client = new FakeClient();
+    const listener = createPgListener({ client: () => client });
+    const hash = (text: string) => createHash("md5").update(text).digest("hex").slice(0, 8);
+    const runs = [0, 0, 0];
+    const one = observeChannel(createLiveQuery(async () => (listener.table(items, { by: "name", value: "a" })(), ++runs[0]!)));
+    await until(() => runs[0] === 2, "the run once LISTEN is active");
+    const two = observeChannel(createLiveQuery(async () => (listener.table(items, { by: items.name, value: "b" })(), ++runs[1]!)));
+    const all = observeChannel(createLiveQuery(async () => (listener.table(items)(), ++runs[2]!)));
+    await settle();
+    expect(runs).toEqual([2, 1, 1]); // already heard: nothing was missed
+    expect(client.queries).toEqual([`LISTEN "items_changes"`]);
+
+    client.notify("items_changes", `#${hash("4:nameb")}${hash("2:id1")}`);
+    await settle();
+    expect(runs).toEqual([2, 2, 2]);
+    client.notify("items_changes", "INSERT"); // the trigger of 0.7: it does not say which values
+    await settle();
+    expect(runs).toEqual([3, 3, 3]);
+
+    await one.stop();
+    await all.stop();
+    expect(client.queries).toHaveLength(1);
+    await two.stop();
+    expect(client.queries.slice(1)).toEqual([`UNLISTEN "items_changes"`]);
+    await listener.close();
   });
 
   it("groups a burst of notifications into one re-run per channel", async () => {
