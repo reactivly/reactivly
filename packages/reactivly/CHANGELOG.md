@@ -1,5 +1,58 @@
 # @reactivly/core
 
+## 0.7.0
+
+### Minor Changes
+
+- f05b31b: **Breaking:** `live(fn, { patch })` replaces `key` and `partial`, and patches objects and nested lists too, at any depth.
+
+  ```ts
+  live(posts, { key: "id" }); // before, with or without `partial: true`
+  live(posts, { patch: "id" }); // after
+
+  live(settings, { patch: true }); // new: an object
+  live(room, { patch: { messages: "id" } }); // new: a list in an object
+  ```
+
+  Objects are compared property by property without anything to declare. Each list is followed by the key given at its place; TypeScript checks the names. The value that clients get does not change, but the patches do: ship the clients first, with this version. `LivePatch` is no longer generic, `applyPatch` takes an object or a list, and `LiveKeyOf`, `LiveRow` and `LiveRowChange` are gone.
+
+- 349f570: Add `dropSlowClients(wss.clients)`: closes the WebSocket connections whose client no longer reads (more than 512 KB waiting for 5 s by default, without going down). Over WebSocket, tRPC and oRPC send every state without waiting for the client, so a stuck one used the server's memory without limit; the README said otherwise.
+- 75eee5d: Add `createLiveClient` to `@reactivly/core/client`: follows live procedures over one connection shared by the page, with any transport (tRPC, oRPC). It applies patches in order, starts a subscription again when the connection is lost or when the server refused or ended it (growing delay, jitter), starts everything again for another account (`restart()`), and does not repeat an identical state.
+- e3008ce: **Breaking:** `live(fn, options)` is now a whole procedure, to pass to tRPC's `subscription` or oRPC's `handler`. `fn` gets the call (`ctx`, `input`…) and returns a value or an accessor; the client's `signal` is used by itself.
+
+  ```ts
+  // before
+  posts: t.procedure.subscription(async function* ({ ctx, signal }) {
+    yield* live(ctx.session.posts, { signal });
+  }),
+  // after
+  posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
+  ```
+
+  The generator is now `liveStream(fn, { signal })`, for a procedure that does something around the subscription: renaming `live` to `liveStream` is enough to keep the old code. What clients receive does not change.
+
+- 0fe8df2: `createLiveQuery(fn, { retry: true })` runs a failed query again while someone reads it, with a growing delay (250 ms to 10 s, jitter): readers keep the last value instead of getting the error. `retry.when(error)` tells a passing failure from a final refusal, `retry.attempts` gives readers the error when an outage lasts. Off by default.
+- dd93d6e: Add `liveStats()` (open subscriptions, live queries read now, runs, errors, retries) and `stats()` on the PostgreSQL, MySQL and SQLite listeners (channels observed, reconnections).
+- f4f0ba7: Add the ESLint rule `reactivly/no-read-after-await`, a warning in `recommended`: a signal, a table or a live query read after an `await` in a live query or an async memo is not tracked, and its changes were missed without an error.
+- 990cfe0: PostgreSQL notifications per value of a column: `notifyTriggerSql(messages, { by: messages.ownerId })` creates the triggers, and `listener.table(messages, { by: messages.ownerId, value: user })` changes only when a row of that user does. An update of the column notifies the old and the new value, `TRUNCATE` every value, and a bulk write once per distinct value.
+- 62bf461: Add `@reactivly/core/testing`: `createTestSource()`, a listener without a database that you trigger by hand, and `watchLive()`, which waits for the next value of a live query or a live procedure, with a time limit.
+- 632e1de: Add `useLive` to `@reactivly/core/react`: follows any `live()` procedure and returns its `LiveState`, whether the server sends whole values or patches. It takes tRPC's `subscriptionOptions()` as it is, or a key and a function that opens the stream (oRPC), and starts a subscription again when it ends. `createLiveStore` (`@reactivly/core/client`) does the same without a framework.
+
+### Patch Changes
+
+- 990cfe0: `listener.channel(name)` and `listener.table(name)` forget a channel after its last reader. Every name ever read stayed in memory, which adds up with a channel per user.
+- bd2b061: `createLiveQuery`: a query that reads something not loaded yet (`watchFile`, an async memo, another live query) waits for it, instead of staying `loading` forever or running on `undefined`.
+- 452f4e7: Document how to read a value right after writing it, with what Solid provides: the value the setter returns, or `flush(() => setX(…))`.
+- bf1e971: `listener.stats().reconnects` no longer counts a reconnection after the late failure of a reader that had already left.
+- 520dcc0: `createLiveQuery`: a run that gives the same content as the previous one no longer sends anything, nor re-runs the live queries that read it. A write that did not concern a client sent it the same value again.
+- f4f0ba7: `live()` sees the changes of store rows held by a plain array or object, such as `live(() => store.list.map((row) => row))` or `live(() => ({ rows: store.list }))`. Only changes of the list itself were sent, without an error.
+- e9813a0: Rare cases of live queries, patches and stores:
+
+  - `createLiveQuery`: a result that cannot be compared with the previous one (a getter that throws) is sent as a new one. The update was lost, with an unhandled rejection.
+  - `createLiveStore`: a listener added while the source gives its first state no longer opens a second subscription, which stayed open.
+  - `live(fn, { patch: "" })`: an empty property name is a key like the others.
+  - `live(fn, { patch })`: a value where thousands of objects become the same one no longer takes a time that grows with their square.
+
 ## 0.6.0
 
 ### Minor Changes
