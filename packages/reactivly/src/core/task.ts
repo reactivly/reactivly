@@ -25,7 +25,10 @@ export interface LiveTaskOptions {
   onError?: (error: unknown) => void;
 }
 
-export interface LiveTaskCall {
+/** What the action gets, in one object. */
+export interface LiveTaskCall<T> {
+  /** The latest value of the source. */
+  value: T;
   /** Aborted by `stop()`. */
   signal: AbortSignal;
 }
@@ -49,7 +52,7 @@ const isAbort = (error: unknown, signal: AbortSignal) =>
  * ```ts
  * const outbox = createLiveTask(
  *   listener.channel("outbox"),
- *   async (_, { signal }) => sendPending(signal),
+ *   async ({ signal }) => sendPending(signal),
  *   { retry: true },
  * );
  * // when the server stops
@@ -70,7 +73,7 @@ const isAbort = (error: unknown, signal: AbortSignal) =>
  */
 export function createLiveTask<T>(
   source: () => T,
-  action: (value: T, call: LiveTaskCall) => unknown,
+  action: (call: LiveTaskCall<T>) => unknown,
   options: LiveTaskOptions = {}
 ): LiveTask {
   const { retry, onError = logError } = options;
@@ -87,7 +90,7 @@ export function createLiveTask<T>(
     current = { ctrl, done: new Promise((resolve) => (end = resolve)) };
     const done = (async () => {
       try {
-        await action(value, { signal });
+        await action({ value, signal });
       } catch (error) {
         if (!signal.aborted) throw error;
         // Interrupted, as asked. Anything else is still worth telling, but not retrying.
