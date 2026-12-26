@@ -350,6 +350,22 @@ describe("createLiveTask", () => {
       expect(t.values()).toEqual([1, 2]);
     });
 
+    it.each([
+      ["a value without a text", { again: Object.create(null) }],
+      ["a getter that throws", { get again() { throw new Error("getter"); } }],
+    ])("%s is told too, not left unhandled", async (_, result) => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n, { retry: true });
+      await pass();
+      t.last().end(result);
+      await pass(DAY);
+      expect(t.errors).toEqual([expect.any(Error)]);
+      expect(t.runs).toHaveLength(1);
+      setN(2);
+      await pass();
+      expect(t.values()).toEqual([1, 2]);
+    });
+
     it("longer than setTimeout can wait", async () => {
       const [n, setN] = createSignal(1);
       const t = setup(n);

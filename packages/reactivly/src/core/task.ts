@@ -123,17 +123,24 @@ export function createLiveTask<T>(
     return done;
   };
   /** Plans the run the action asked for. If a change came during this one, the next run cancels it. */
-  const succeeded = (result: unknown) => {
+  const plan = (result: unknown) => {
     const again = (result as LiveTaskResult | null | undefined)?.again;
     // Without a source, nothing runs: it asks for a run when it is back.
     if (again == null || again === Infinity || stopping || !latest) return;
     if (typeof again !== "number" || Number.isNaN(again))
-      return tell(onError, new TypeError(`createLiveTask: \`again\` must be a number of ms, not ${String(again)}`));
+      throw new TypeError(`createLiveTask: \`again\` must be a number of ms, not ${String(again)}`);
     const wait = (ms: number) => {
       const step = Math.min(ms, MAX_TIMEOUT);
       alarm = setTimeout(() => (ms > step ? wait(ms - step) : runner.request()), step);
     };
     wait(Math.max(again, MIN_AGAIN));
+  };
+  const succeeded = (result: unknown) => {
+    try {
+      plan(result);
+    } catch (error) {
+      tell(onError, error); // even a getter that throws, or a value without a text: nobody else would catch it
+    }
   };
   const runner = createRunner<unknown>({ start, succeeded, retry, onError, counters: taskCounters });
 

@@ -536,8 +536,9 @@ const sendNext = (signal: AbortSignal) =>
     return true;
   });
 
-// when the server stops
+// when the server stops: the tasks first, then what they listen to
 await outbox.stop();
+await listener.close();
 ```
 
 - **Each server runs its own task.** With several, the database shares the work: `FOR UPDATE SKIP LOCKED`, as above. Without it, each email is sent once per server.
@@ -551,7 +552,7 @@ await outbox.stop();
 - While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
 - `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
 - `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
-- `stop()` aborts `signal`, cancels the waiting retry or `again`, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+- `stop()` aborts `signal`, cancels the waiting retry or `again`, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root. Closing the listener does not stop the task: a run planned with `again` would still take place.
 
 #### Work due at a known time
 
