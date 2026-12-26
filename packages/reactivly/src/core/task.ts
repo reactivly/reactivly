@@ -25,20 +25,37 @@ export interface LiveTaskOptions {
   onError?: (error: unknown) => void;
 }
 
-export interface LiveTaskCall {
+/** What the action gets, in one object. */
+export interface LiveTaskCall<T> {
+  /** The latest value of the source. */
+  value: T;
   /** Aborted by `stop()`. */
   signal: AbortSignal;
 }
 
+/** What the action can return, to run again without a change of the source. */
+export interface LiveTaskResult {
+  /**
+   * Runs once more in this many ms, unless a change of the source comes first. At least 1 s: less
+   * is 1 s, even 0 or a time in the past. `null`, `undefined` or `Infinity`: nothing is planned.
+   */
+  again?: number | null;
+}
+
 export interface LiveTask {
   /**
-   * No run starts any more, and the `signal` of the current one is aborted. Resolves once it is
+   * No run starts any more, even one asked for with `again`, and the `signal` of the current one is aborted. Resolves once it is
    * over: do not wait for it in the action itself.
    */
   stop(): Promise<void>;
 }
 
 const logError = (error: unknown) => console.error("[reactivly] createLiveTask: a run failed:", error);
+
+/** The shortest `again`, in ms: an action that always returns 0 must not run in a loop. */
+const MIN_AGAIN = 1000;
+/** The longest delay of `setTimeout`, in ms (24.8 days): beyond, it fires at once. */
+const MAX_TIMEOUT = 2 ** 31 - 1;
 
 const isAbort = (error: unknown, signal: AbortSignal) =>
   error === signal.reason || (error instanceof Error && error.name === "AbortError");
@@ -49,7 +66,7 @@ const isAbort = (error: unknown, signal: AbortSignal) =>
  * ```ts
  * const outbox = createLiveTask(
  *   listener.channel("outbox"),
- *   async (_, { signal }) => sendPending(signal),
+ *   async ({ signal }) => sendPending(signal),
  *   { retry: true },
  * );
  * // when the server stops
@@ -64,21 +81,26 @@ const isAbort = (error: unknown, signal: AbortSignal) =>
  * returns the same value (a table, a counter): no notification is lost. It can also run when nothing
  * changed, e.g. after a reconnection: it must bear it.
  *
+ * For work due at a known time, that no change will tell, the action returns `{ again: ms }`: one
+ * more run after this delay, or at the next change if it comes first. Each run decides anew.
+ *
  * While the source has no value yet, or is down, no run starts.
  *
  * Runs until `stop()`, or until the root it is created in is disposed.
  */
 export function createLiveTask<T>(
   source: () => T,
-  action: (value: T, call: LiveTaskCall) => unknown,
+  action: (call: LiveTaskCall<T>) => unknown,
   options: LiveTaskOptions = {}
 ): LiveTask {
   const { retry, onError = logError } = options;
   let latest: { value: T } | undefined;
   let current: { ctrl: AbortController; done: Promise<void> } | undefined;
   let stopping: Promise<void> | undefined;
+  let alarm: ReturnType<typeof setTimeout> | undefined;
 
-  const start = (): Promise<void> => {
+  const start = (): Promise<unknown> => {
+    clearTimeout(alarm); // this run decides anew
     const ctrl = new AbortController();
     const { signal } = ctrl;
     const { value } = latest!;
@@ -87,19 +109,33 @@ export function createLiveTask<T>(
     current = { ctrl, done: new Promise((resolve) => (end = resolve)) };
     const done = (async () => {
       try {
-        await action(value, { signal });
+        return await action({ value, signal });
       } catch (error) {
         if (!signal.aborted) throw error;
         // Interrupted, as asked. Anything else is still worth telling, but not retrying.
-        if (isAbort(error, signal)) return;
+        if (isAbort(error, signal)) return undefined;
         taskCounters.errors++;
         tell(onError, originalError(error));
+        return undefined;
       }
     })();
     done.then(end, end);
     return done;
   };
-  const runner = createRunner<void>({ start, retry, onError, counters: taskCounters });
+  /** Plans the run the action asked for. If a change came during this one, the next run cancels it. */
+  const succeeded = (result: unknown) => {
+    const again = (result as LiveTaskResult | null | undefined)?.again;
+    // Without a source, nothing runs: it asks for a run when it is back.
+    if (again == null || again === Infinity || stopping || !latest) return;
+    if (typeof again !== "number" || Number.isNaN(again))
+      return tell(onError, new TypeError(`createLiveTask: \`again\` must be a number of ms, not ${String(again)}`));
+    const wait = (ms: number) => {
+      const step = Math.min(ms, MAX_TIMEOUT);
+      alarm = setTimeout(() => (ms > step ? wait(ms - step) : runner.request()), step);
+    };
+    wait(Math.max(again, MIN_AGAIN));
+  };
+  const runner = createRunner<unknown>({ start, succeeded, retry, onError, counters: taskCounters });
 
   let asked = false;
   /** After the update: the action can write signals, and `flush` them. */
@@ -116,6 +152,7 @@ export function createLiveTask<T>(
   const down = (thrown: unknown) => {
     if (stopping) return;
     latest = undefined;
+    clearTimeout(alarm);
     runner.pause();
     if (thrown instanceof NotReadyError) return;
     const error = originalError(thrown);
@@ -149,6 +186,7 @@ export function createLiveTask<T>(
     if (stopping) return stopping;
     stopping = current?.done ?? Promise.resolve(); // first: aborting can call `stop()` again
     taskCounters.tasks--;
+    clearTimeout(alarm);
     runner.stop();
     dispose();
     current?.ctrl.abort();

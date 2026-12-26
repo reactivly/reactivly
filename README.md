@@ -520,7 +520,7 @@ Runs an async action on the server at each change, without a client: empty an ou
 ```ts
 const outbox = createLiveTask(
   listener.table(emails),                     // the source: changes at each NOTIFY
-  async (_, { signal }) => {                  // the action: gets the value of the source
+  async ({ signal }) => {                     // the action: gets `{ value, signal }`
     while (await sendNext(signal));
   },
   { retry: true, onError: (error) => logger.error(error) },
@@ -544,12 +544,34 @@ await outbox.stop();
 - **An email can be sent twice**: when the server stops between `send` and the commit, or the commit fails. If your provider takes an idempotency key, give it the id of the row.
 - A server that dies while it sends leaves its row to the others, but nothing tells them. If the next write may be long to come, also run the task on a timer: `createLiveTask(() => (tick(), listener.table(emails)()), …)`, with the [`tick` signal](#createlivequeryfn-options--reactivlycore) set every minute.
 - `source` is a reactive read: a signal, `listener.table()`, `listener.channel()`, `() => due()` for a live query. It is followed, and may be read more than once. What the action reads is not followed.
+- The action gets one object: `value`, the latest value of the source, and `signal`, aborted by `stop()`.
+- The action can return `{ again: ms }`, to [run again at a known time](#work-due-at-a-known-time).
 - The action runs as soon as the source has a value, then at each change of what it reads, even if the value is the same. It can also run when nothing changed (the listener is ready, or has reconnected: something may have been missed). So it must look for the work in the data, and bear having none. For fewer runs, give a live query, which does not change when its result is the same, or a `createMemo`.
 - **One run at a time**, never dropped for a newer one. The changes that arrive during a run make one more, with the latest value.
 - While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
 - `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
 - `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
-- `stop()` aborts `signal`, cancels the waiting retry, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+- `stop()` aborts `signal`, cancels the waiting retry or `again`, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+
+#### Work due at a known time
+
+A notification tells what is written, not what becomes due: an email to send again in 2 minutes, a reminder for tomorrow.
+The action returns when to run next:
+
+```ts
+createLiveTask(listener.table(emails), async ({ signal }) => {
+  while (await sendNextDue(signal));
+  const next = await nextDueAt();             // the earliest date to come, or null
+  return { again: next && next.getTime() - Date.now() };
+});
+```
+
+- One more run, `again` ms after the end of this one. If the source changes first, the task runs at once instead, and that run decides anew.
+- `null`, `undefined` or `Infinity`: nothing is planned, the task waits for the source. So does a number returned alone: it may be a count of rows.
+- **At least 1 s**: less is 1 s, even 0 or a date in the past, so that an action that is wrong about what is due does not run in a loop. No maximum. Anything else than a number goes to `onError`, and plans nothing.
+- A run that fails returns nothing: with `retry` it is tried again, without it the task waits for the source. So does a source that is down: the task runs as soon as it is back.
+- The delay is kept in memory: the date belongs in the database. The first run, when the server starts, finds it again.
+- **Not for polling.** Return the time of something known, and nothing when nothing is due: the task then costs nothing. To notice what is written, use the source.
 
 ### `createReactivly(options?)` — `@reactivly/core`
 
@@ -625,7 +647,7 @@ One dedicated connection, shared by every channel. A channel is `LISTEN`ed only 
 
 ```ts
 const listener = createPgListener({ connectionString });  // or { client: () => new pg.Client(…) } (not a pooled one)
-const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table or a table name
+const items$ = listener.table(items);   // Accessor<typeof items>: a Drizzle table, or a name
 const raw$ = listener.channel("jobs");  // Accessor<number>: goes up at each notification on any channel
 await listener.close();
 ```
@@ -635,9 +657,10 @@ before. A change means "read your data again", not that a notification arrived.
 
 The table needs a trigger to tell what is written. `notifyTriggerSql(table)` returns its SQL: run it once per table, in a
 migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
-`channelFor(table)` gives the channel name, `<table>_changes`. A Drizzle table of a `pgSchema("chat")` works too: its
-channel is `chat.<table>_changes`. Name the table the same way in the migration and in `listener.table()`: with the
-Drizzle table on one side and `"messages"` on the other, the channels differ, and the writes are missed without an error.
+`channelFor(table)` gives the channel name, `<table>_changes`. A table of a schema is `"chat.messages"`, or a
+Drizzle table of `pgSchema("chat")`: its channel is `chat.<table>_changes`. Give the schema both in the migration and in
+`listener.table()`, or in neither: `"chat.messages"` and `"messages"` are two channels, and the writes would be missed
+without an error.
 
 #### Only the rows of one user, or one room
 
@@ -675,6 +698,23 @@ A connection can also die without a word (network cut, firewall dropping idle co
 database without writes. While something is read, the listener sends a `SELECT 1` every 30 s: without an answer in
 10 s, the connection is lost and replaced as above, so a dead one is noticed within about 40 s.
 `heartbeat: { interval, timeout }` changes these, `heartbeat: false` turns the check off.
+
+#### With Kysely
+
+Give the name of the table: the accessor returns it, typed, for `selectFrom`. SQLite and MySQL listeners take a name too.
+
+```ts
+await pool.query(notifyTriggerSql("messages")); // once, in a migration
+
+const inbox = createLiveQuery(async (user: string) => {
+  const table = listener.table("messages", { by: "owner_id", value: user })();
+  return db.selectFrom(table).selectAll().where("owner_id", "=", user).execute();
+});
+```
+
+- A table of a PostgreSQL schema has the same name on both sides: `"chat.messages"`.
+- With the `CamelCasePlugin`, Reactivly takes the names of the database: `listener.table("user_notes", { by: "owner_id", … })`, then `db.selectFrom("userNotes")`.
+- The name given to `by` is not checked: with a wrong one, the query is not re-run.
 
 ### `watchFile(path, options?)` — `@reactivly/core/fs`
 
