@@ -1,5 +1,21 @@
 # @reactivly/core
 
+## 0.11.0
+
+### Minor Changes
+
+- e98d040: `createLiveClient` gives all its live procedures with `sources`, without declaring them one by one:
+  `const live = feed.sources(({ api }) => api)`, then `useLive(live.messages.subscribe(roomId))` with tRPC, or
+  `useLive(live.messages(roomId))` with oRPC.
+- e98d040: **Breaking:** a subscription that fails gives the status `lost`, instead of `error` with `error.lost: true`. `error` is now only
+  for an error of what the procedure reads: `state.status === "error"` replaces `state.status === "error" && !state.error.lost`.
+  A `LiveClientState` is no longer accepted where a `LiveState` is asked for.
+- 8a23458: `liveOptions(orpc.posts, input)`, from `@reactivly/core/client` and `@reactivly/core/react`: what `subscriptionOptions` is to
+  tRPC, for oRPC. `useLive(liveOptions(orpc.posts, input))` infers the input and the value, without a key or a `subscribe`
+  function to write.
+- e98d040: `value` and `error` can be read on a live state whatever its status, without checking `loading` first:
+  `const { value, error } = useLive(…)`.
+
 ## 0.10.0
 
 ### Minor Changes
