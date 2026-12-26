@@ -193,19 +193,24 @@ Each live procedure emits a `LiveState`:
 
 ```ts
 type LiveState<T> =
-  | { status: "loading" }                                  // nothing ready yet
-  | { status: "ready"; value: T; refreshing: boolean }     // refreshing: waiting for what the client asked
-  | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
+  // nothing ready yet
+  | { status: "loading"; value?: undefined; error?: undefined }
+  // refreshing: waiting for what the client asked
+  | { status: "ready"; value: T; refreshing: boolean; error?: undefined }
+  // value: the last good one
+  | { status: "error"; error: { message: string }; value?: T };
 ```
 
 `value` and `error` can be read whatever the status: they are `undefined` when there is none.
 
-In React, `useLive` follows any `live()` procedure and returns its `LiveState`:
+In React, `useLive` follows any `live()` procedure. It returns a `LiveClientState`: the `LiveState`, with what only the
+client knows, the status `lost` (the subscription itself failed) and [`stale`](#one-connection-for-the-page) (the value
+may be out of date):
 
 ```tsx
 import { liveOptions, useLive } from "@reactivly/core/react";
 
-const posts = useLive(trpc.byLength.subscriptionOptions(min)); // tRPC: LiveState<Post[]>, inferred
+const posts = useLive(trpc.byLength.subscriptionOptions(min)); // tRPC: LiveClientState<Post[]>, inferred
 const posts = useLive(liveOptions(orpc.byLength, min));        // oRPC: the same
 ```
 
@@ -218,16 +223,16 @@ When `min` changes, a new subscription replaces the previous one. `keepPrevious`
 const posts = useLive(trpc.byLength.subscriptionOptions(min), { keepPrevious: true });
 ```
 
-Most components only need the value:
+Most components only need the value and the error:
 
 ```tsx
-const { value: posts, status, error } = useLive(trpc.byLength.subscriptionOptions(min));
-if (status === "error") return <p>{error.message}</p>; // the procedure answered with an error
-return posts ? <List posts={posts} /> : <Spinner />;
+const { value: posts, error } = useLive(trpc.byLength.subscriptionOptions(min));
+if (posts) return <List posts={posts} />; // the last value stays during an error or a cut
+return error ? <p>{error.message}</p> : <Spinner />;
 ```
 
-When the subscription itself fails (connection, refusal by a middleware), the status is `lost`, with the last value: it
-starts again by itself.
+The status tells the errors apart. `error`: the procedure answered with an error, from what it reads. `lost`: the
+subscription itself failed (connection, refusal by a middleware), maybe before any value, and starts again by itself.
 
 The component does not change when the server starts sending [patches](#large-values-send-patches), and a
 subscription that ends starts again. Anywhere else, use your transport's client as usual. See the [examples](examples).
@@ -276,11 +281,11 @@ received since, even the same one, and not as soon as the connection is open aga
 
 ```tsx
 const posts = useLive(live.posts.subscribe());
-if (posts.status === "loading") return <Spinner />;
+if (!posts.value) return posts.error ? <p>{posts.error.message}</p> : <Spinner />;
 return (
   <>
     {posts.stale && <p>Reconnecting…</p>}
-    {posts.value && <List posts={posts.value} />}
+    <List posts={posts.value} />
   </>
 );
 ```
