@@ -122,7 +122,8 @@ export const createSession = () =>
 export type Session = ReturnType<typeof createSession>;
 ```
 
-With tRPC over WebSocket, `createContext` runs once per connection:
+The procedures below are added to those of the router above. With tRPC over WebSocket, `createContext` runs once per
+connection:
 
 ```ts
 import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
@@ -150,6 +151,8 @@ import { RPCHandler } from "@orpc/server/ws";
 const base = os.$context<{ session: Session }>();
 const router = {
   posts: base.handler(live(({ context }) => context.session.posts)),
+  matches: base.handler(live(({ context }) => context.session.matches)),
+  setMinLength: base.input(z.number()).handler(({ context, input }) => void context.session.setMinLength(input)),
 };
 
 const handler = new RPCHandler(router);
@@ -207,7 +210,7 @@ const posts = useLive(liveOptions(orpc.byLength, min));        // oRPC: the same
 `trpc` and `orpc` are the TanStack Query utils of each: `createTRPCOptionsProxy` and `createTanstackQueryUtils`.
 
 When `min` changes, a new subscription replaces the previous one. `keepPrevious` shows the previous value, with
-`refreshing: true`, until the new one arrives:
+`refreshing: true`, until the new one arrives. An error that comes first replaces it:
 
 ```tsx
 const posts = useLive(trpc.byLength.subscriptionOptions(min), { keepPrevious: true });
@@ -490,7 +493,9 @@ const posts = useLive(liveOptions(orpc.posts));
 const messages = useLive({ ...liveOptions(orpc.messages, roomId), enabled: open });
 ```
 
-The input and the value are inferred, and a procedure that is not `live()` is refused by the compiler.
+The input and the value are inferred, and a procedure that is not `live()` is refused by the compiler. With two oRPC
+clients whose procedures have the same names, give each its own `path`, so that their keys differ:
+`createTanstackQueryUtils(client, { path: ["admin"] })`.
 
 ### `useLive(source, options?)` — `@reactivly/core/react`
 
@@ -499,7 +504,7 @@ The `LiveState` of a `live()` procedure, patches applied, with [`stale: true`](#
 - `source`: `trpc.posts.subscriptionOptions(input)` as it is, [`liveOptions(orpc.posts, input)`](#liveoptionsprocedure-input--reactivlycoreclient), or `{ queryKey, subscribe, enabled? }` for anything else. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream; write the type of its parameter, or the value is `unknown`. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
 - `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
-- `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
+- `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one, or an error.
 - `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is an `error` with the last value.
 - Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
