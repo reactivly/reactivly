@@ -39,9 +39,17 @@ const columnName = (column: ColumnRef): string => {
   return name;
 };
 
+/** A table, given as "table", as "schema.table" or as a Drizzle table. */
+const parse = (table: TableRef): { schema: string | undefined; name: string } => {
+  if (typeof table !== "string") return { schema: tableSchema(table), name: tableName(table) };
+  const parts = table.split(".");
+  if (parts.length > 2 || parts.includes("")) throw new TypeError(`Invalid table name "${table}": expected "table" or "schema.table"`);
+  return { schema: parts.length > 1 ? parts[0] : undefined, name: parts.at(-1)! };
+};
+
 const fullName = (table: TableRef) => {
-  const schema = tableSchema(table);
-  return `${schema === undefined ? "" : `${schema}.`}${tableName(table)}_changes`;
+  const { schema, name } = parse(table);
+  return `${schema === undefined ? "" : `${schema}.`}${name}_changes`;
 };
 
 /** The channel the trigger of a table notifies. */
@@ -92,9 +100,9 @@ export function dispatch(channel: string, payload: string | undefined, active: (
  * (`listener.table(table, { by, value })`), and whatever the columns become, it stays the same.
  */
 export function notifyTriggerSql(table: TableRef): string {
-  const schema = tableSchema(table);
+  const { schema, name: unqualified } = parse(table);
   const inSchema = (name: string) => `${schema === undefined ? "" : `${quoteIdent(schema)}.`}${quoteIdent(name)}`;
-  const on = inSchema(tableName(table));
+  const on = inSchema(unqualified);
   const channel = channelFor(table);
   const base = fullName(table);
   const fn = inSchema(fit(`${base}_notify`));

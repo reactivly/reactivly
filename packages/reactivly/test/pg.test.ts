@@ -85,6 +85,8 @@ describe("createPgListener", () => {
     expect(channelFor(items)).toBe("items_changes");
     expect(() => channelFor({})).toThrow(TypeError);
     expect(channelFor(pgSchema("chat").table("rooms", { id: serial("id") }))).toBe("chat.rooms_changes");
+    expect(channelFor("chat.rooms")).toBe("chat.rooms_changes");
+    for (const name of ["", ".rooms", "chat.", "app.chat.rooms"]) expect(() => channelFor(name)).toThrow(/"schema.table"/);
     expect(notifyTriggerSql(items)).toContain(`pg_notify('items_changes',`);
     expect(notifyTriggerSql(items)).toContain(`ON "items"`);
   });

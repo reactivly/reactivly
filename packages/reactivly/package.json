@@ -95,6 +95,7 @@
     "embedded-postgres": "19.0.0-beta.20",
     "eslint": "^10.17.0",
     "happy-dom": "^21.0.4",
+    "kysely": "^0.29.10",
     "mysql-memory-server": "^1.18.0",
     "mysql2": "^3.27.0",
     "pg": "^8.23.1",
