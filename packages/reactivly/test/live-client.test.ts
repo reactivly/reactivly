@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLiveClient,
   type LiveClientOptions,
+  type LiveClientState,
   type LiveState,
   type LiveSubscriber,
   type LiveUpdate,
@@ -11,8 +12,8 @@ type Row = { id: number; name: string };
 const ready = <T>(value: T, refreshing = false): LiveState<T> => ({ status: "ready", value, refreshing });
 const failed = (message: string, value?: unknown) =>
   value === undefined
-    ? { status: "error", error: { message, lost: true } }
-    : { status: "error", error: { message, lost: true }, value, stale: true };
+    ? { status: "lost", error: { message } }
+    : { status: "lost", error: { message }, value, stale: true };
 
 /** A transport driven by hand: every subscription started, on which connection. */
 function setup<T = number>(options: Partial<LiveClientOptions<number>> = {}) {
@@ -31,7 +32,7 @@ function setup<T = number>(options: Partial<LiveClientOptions<number>> = {}) {
     return { unsubscribe: () => void (sub.open = false) };
   };
   const follow = () => {
-    const states: LiveState<T>[] = [];
+    const states: LiveClientState<T>[] = [];
     return { states, stop: client.follow(start, (s) => void states.push(s)) };
   };
   return { client, subs, connections, start, follow, last: () => subs.at(-1)! };
@@ -80,7 +81,7 @@ describe("createLiveClient", () => {
     const { subs, last, follow } = setup<Row[]>();
     const { states } = follow();
     last().on.onData({ status: "patch", patch: { key: "id" }, refreshing: false } as LiveUpdate<Row[]>);
-    expect(states.at(-1)).toMatchObject({ status: "error" });
+    expect(states.at(-1)).toMatchObject({ status: "lost" });
     vi.advanceTimersByTime(1000);
     expect(subs).toHaveLength(2);
     expect(subs[0]!.open).toBe(false);
@@ -153,7 +154,7 @@ describe("createLiveClient", () => {
     last().on.onComplete();
     vi.advanceTimersByTime(2000);
     last().on.onComplete(); // nothing received this time
-    expect(states.at(-1)).toMatchObject({ status: "error", value: 1 });
+    expect(states.at(-1)).toMatchObject({ status: "lost", value: 1 });
   });
 
   it("gives up on the errors `when` refuses, until restart()", () => {
@@ -231,17 +232,17 @@ describe("createLiveClient", () => {
       const { client, subs, connections, start } = setup();
       let act = false;
       client.follow(start, (s) => {
-        if (s.status !== "error" || act) return;
+        if (s.status !== "lost" || act) return;
         act = true;
         client[action]();
       });
-      const states: LiveState<number>[] = [];
+      const states: LiveClientState<number>[] = [];
       client.follow(start, (s) => void states.push(s));
       for (const s of [...subs]) s.on.onData(ready(1));
       connections.lost[0]!();
       vi.advanceTimersByTime(60_000);
       expect(subs.slice(2).map((s) => s.open)).toEqual(action === "close" ? [] : [true, true]);
-      expect(states.some((s) => s.status === "error")).toBe(false);
+      expect(states.some((s) => s.status === "lost")).toBe(false);
       client.close();
       vi.useRealTimers();
       vi.restoreAllMocks();
@@ -368,7 +369,7 @@ describe("createLiveClient", () => {
     const { client, connections } = setup();
     let unsubscribed = 0;
     const holder: { stop?: () => void } = {};
-    const states: LiveState<number>[] = [];
+    const states: LiveClientState<number>[] = [];
     client.follow<number>(
       (_, on) => {
         on.onError(new Error("sync")); // before `start` returned
@@ -439,7 +440,7 @@ describe("createLiveClient", () => {
       last().on.onData(ready([{ id: 1, name: "a" }]));
       last().on.onConnectionStateChange(cut());
       last().on.onData({ status: "patch", patch: { key: "id", removed: [1] }, refreshing: false } as LiveUpdate<Row[]>);
-      expect(states.at(-1)).toMatchObject({ status: "error", value: [{ id: 1, name: "a" }], stale: true });
+      expect(states.at(-1)).toMatchObject({ status: "lost", value: [{ id: 1, name: "a" }], stale: true });
       vi.advanceTimersByTime(1000);
       expect(subs).toHaveLength(2); // for a whole value
     });
@@ -477,7 +478,7 @@ describe("createLiveClient", () => {
   it("reads a stream, and stops it", async () => {
     const { client } = setup();
     let returned = 0;
-    const states: LiveState<number>[] = [];
+    const states: LiveClientState<number>[] = [];
     async function* stream() {
       try {
         yield ready(1);
@@ -488,7 +489,7 @@ describe("createLiveClient", () => {
         returned++;
       }
     }
-    const stop = client.follow(async () => stream(), (s: LiveState<number>) => void states.push(s));
+    const stop = client.follow(async () => stream(), (s: LiveClientState<number>) => void states.push(s));
     await vi.advanceTimersByTimeAsync(5);
     expect(states).toEqual([ready(1), ready(2)]);
     stop();

@@ -23,6 +23,7 @@ const tr = t.router({
     yield 1;
   }),
   q: t.procedure.query(() => 1),
+  sub: t.router({ n: t.procedure.subscription(live(() => 1)) }),
 });
 const or = {
   all: os.handler(live(rows, { patch: "id" })),
@@ -31,9 +32,53 @@ const or = {
     yield 1;
   }),
   q: os.handler(() => 1),
+  sub: { n: os.handler(live(() => 1)) },
 };
 declare const c: { a: TRPCClient<typeof tr>; o: RouterClient<typeof or> };
 const f = createLiveClient({ connect: () => c });
+
+const lt = f.sources(({ a }) => a);
+const lo = f.sources(({ o }) => o);
+
+// Checked by the compiler, never called.
+function Sources() {
+  expectTypeOf(useLive(lt.all.subscribe())).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(lt.by.subscribe("x"))).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
+  expectTypeOf(useLive({ ...lt.by.subscribe("x"), enabled: false })).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
+  expectTypeOf(useLive(lt.sub.n.subscribe())).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lo.all())).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(lo.by("x"))).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lo.sub.n())).toEqualTypeOf<LiveClientState<number>>();
+  lt.obj.subscribe({ kind: "a", ids: [1] });
+  lt.opt.subscribe();
+  lt.opt.subscribe("x");
+  // @ts-expect-error another kind
+  lt.obj.subscribe({ kind: "c", ids: [1] });
+  // @ts-expect-error not an input of it
+  lt.obj.subscribe({ kind: "a", ids: [1], mor: "" });
+  // @ts-expect-error input missing
+  lt.by.subscribe();
+  // @ts-expect-error input missing
+  lo.by();
+  // @ts-expect-error wrong input
+  lo.by(1);
+  // @ts-expect-error not live
+  void lt.bad;
+  // @ts-expect-error not live
+  void lo.bad;
+  // @ts-expect-error a query
+  void lt.q;
+  // @ts-expect-error a query
+  void lo.q;
+
+  // Read whatever the status, narrowed by it.
+  const state = useLive(lt.all.subscribe());
+  expectTypeOf(state.value).toEqualTypeOf<Row[] | undefined>();
+  expectTypeOf(state.error?.message).toEqualTypeOf<string | undefined>();
+  const { status, value } = state;
+  if (status === "ready") expectTypeOf(value).toEqualTypeOf<Row[]>();
+  expectTypeOf(state.status).toEqualTypeOf<"loading" | "ready" | "error" | "lost">();
+}
 
 // Checked by the compiler, never called.
 function Types() {
@@ -74,4 +119,4 @@ function Types() {
   useLive(f.source("a", ({ a }) => a.n.subscribe), { retry: {} });
 }
 
-it("infers the input and the value of a procedure, and refuses the others", () => expect([Types, tr, or]).toHaveLength(3));
+it("infers the input and the value of a procedure, and refuses the others", () => expect([Types, Sources, tr, or]).toHaveLength(4));

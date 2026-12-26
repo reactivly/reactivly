@@ -11,7 +11,7 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
-import { createLiveClient, createLiveStore, type LiveState } from "../src/client/index.js";
+import { createLiveClient, createLiveStore, type LiveClientState } from "../src/client/index.js";
 import { liveStream } from "../src/index.js";
 import { tick, until } from "./helpers/time.js";
 
@@ -44,8 +44,8 @@ async function listen(port = 0) {
 }
 
 const recorder = <T>() => {
-  const states: LiveState<T>[] = [];
-  return { states, on: (s: LiveState<T>) => void states.push(s), last: () => states.at(-1) as { status: string; value?: T } | undefined };
+  const states: LiveClientState<T>[] = [];
+  return { states, on: (s: LiveClientState<T>) => void states.push(s), last: () => states.at(-1) as { status: string; value?: T } | undefined };
 };
 
 async function setupTrpc() {
@@ -120,7 +120,7 @@ describe("over tRPC", () => {
     s.state.refuse = 2;
     const a = s.follow();
     await until(() => a.last()?.status === "ready", "the third attempt");
-    expect(a.states[0]).toEqual({ status: "error", error: { message: "expired", lost: true } });
+    expect(a.states[0]).toEqual({ status: "lost", error: { message: "expired" } });
     for (const stop of s.stops) stop.abort();
     s.stops.clear();
     await until(() => s.stops.size === 1, "a new subscription");
@@ -145,7 +145,7 @@ describe("over tRPC", () => {
 });
 
 /** The state of a store, listened to. */
-const listened = <T>(store: { get(): LiveState<T>; subscribe(listener: () => void): () => void }) => {
+const listened = <T>(store: { get(): LiveClientState<T>; subscribe(listener: () => void): () => void }) => {
   const stop = store.subscribe(() => {});
   return { stop, last: () => store.get() as { status: string; value?: T } };
 };
@@ -251,6 +251,21 @@ describe("source()", () => {
     me.stop();
   });
 
+  it("over tRPC, with sources(): the same", async () => {
+    const s = await setupTrpc();
+    const live = s.client.sources(({ api }) => api);
+    const rows = listened(createLiveStore(live.rows.subscribe()));
+    const me = listened(createLiveStore(live.me.subscribe()));
+    await until(() => rows.last().status === "ready" && me.last().value === "ann", "first values");
+    s.setRows((r) => [...r, { id: 2, name: "b" }]);
+    await until(() => rows.last().value?.length === 2, "the patch");
+    s.state.account = "bob";
+    s.client.restart();
+    await until(() => me.last().value === "bob", "the second account");
+    rows.stop();
+    me.stop();
+  });
+
   it("over oRPC: patches, with an input", async () => {
     const [rows, setRows] = createSignal<Row[]>([{ id: 1, name: "a" }]);
     let open = 0;
@@ -281,6 +296,9 @@ describe("source()", () => {
     expect(store.last().value).toEqual([]);
     setRows((x) => [...x, { id: 2, name: "b" }, { id: 3, name: "c" }]);
     await until(() => store.last().value?.length === 2, "the rows");
+    const all = listened(createLiveStore(client.sources(({ api }) => api).from(1)));
+    await until(() => all.last().value?.length === 3, "the rows of sources()");
+    all.stop();
     store.stop();
     await until(() => open === 0, "the end of the subscription");
   });
@@ -313,10 +331,10 @@ describe("over oRPC", () => {
     setRows((x) => [...x, { id: 2, name: "b" }]);
     await until(() => r.last()?.value?.length === 2, "the patch");
     for (const ws of wss.clients) ws.terminate();
-    await until(() => r.states.at(-2)?.status === "error", "the loss, and the return");
+    await until(() => r.states.at(-2)?.status === "lost", "the loss, and the return");
     const value = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
     expect(r.states.slice(2)).toEqual([
-      { status: "error", error: { message: "The connection was lost", lost: true }, value, stale: true },
+      { status: "lost", error: { message: "The connection was lost" }, value, stale: true },
       { status: "ready", value, refreshing: false },
     ]);
     setRows((x) => [...x, { id: 3, name: "c" }]);

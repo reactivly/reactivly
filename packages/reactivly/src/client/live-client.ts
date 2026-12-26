@@ -4,15 +4,16 @@ import type { LiveError, LiveState, LiveUpdate } from "../core/protocol.js";
 import { applyLiveUpdate } from "./apply.js";
 
 /**
- * A `LiveState` as a client gives it, with what only the client knows. Code that takes a `LiveState`
- * takes it too.
+ * A `LiveState` as a client gives it, with what only the client knows: `stale`, and the status `lost`.
+ * `value`, `error` and `stale` can be read whatever the status: `undefined` when there is none.
  */
 export type LiveClientState<T> =
-  | { status: "loading" }
+  | { status: "loading"; value?: undefined; error?: undefined; stale?: undefined }
   | {
       status: "ready";
       value: T;
       refreshing: boolean;
+      error?: undefined;
       /**
        * The value was received before the subscription was interrupted, so it may be out of date. Gone
        * with the first value received since, even the same one.
@@ -20,9 +21,13 @@ export type LiveClientState<T> =
       stale?: true;
     }
   | {
-      status: "error";
-      /** `lost`: the subscription itself failed. Otherwise, the error comes from what the procedure reads. */
-      error: LiveError & { lost?: true };
+      /**
+       * `error`: the procedure answered with an error, which comes from what it reads. `lost`: the
+       * subscription itself failed (connection, refusal by a middleware), and starts again unless
+       * `retry.when` gave up.
+       */
+      status: "error" | "lost";
+      error: LiveError;
       value?: T;
       /** As above: `value` was received before the interruption. */
       stale?: true;
@@ -112,11 +117,36 @@ export interface LiveClientSource<T> {
   readonly restarts: () => number;
 }
 
+/** The input of a procedure, as arguments: optional when the procedure can do without. */
+type InputOf<P> = P extends (...args: infer A) => unknown
+  ? A extends [input: infer I, ...rest: unknown[]]
+    ? undefined extends I ? [input?: I] : [input: I]
+    : A extends [input?: infer I, ...rest: unknown[]] ? [input?: I] : never
+  : never;
+
+/**
+ * The live procedures of a client of tRPC or oRPC, called as on the client itself: each call gives
+ * the source for `useLive` or `createLiveStore`. What is not `live()` is left out.
+ */
+export type LiveSources<A> = A extends (...args: never) => unknown
+  ? A extends LiveProcedure
+    ? [Sent<A>] extends [never]
+      ? never
+      : Sent<A> extends AnyLiveUpdate
+        ? (...input: InputOf<A>) => LiveClientSource<LiveValue<Sent<A>>>
+        : never
+    : never
+  : A extends object
+    ? { readonly [K in keyof A & string as [LiveSources<A[K]>] extends [never] ? never : K]: LiveSources<A[K]> } extends infer Tree
+      ? [keyof Tree] extends [never] ? never : Tree
+      : never
+    : never;
+
 export interface LiveClient<C> {
   /**
    * Follows a live procedure until the returned function is called. `onState` gets whole states,
    * patches applied, and nothing when the content did not change. A subscription that fails gives
-   * an `error` state with the last value, then a `ready` one when it is back, even with the same value.
+   * a `lost` state with the last value, then a `ready` one when it is back, even with the same value.
    * While it is interrupted, the value is `stale`.
    */
   follow<T>(
@@ -124,7 +154,20 @@ export interface LiveClient<C> {
     onState: (state: LiveClientState<T>) => void
   ): () => void;
   /**
-   * A procedure and its input, for `useLive` (React) or `createLiveStore`. `name` identifies the
+   * Every live procedure of `api`, for `useLive` (React) or `createLiveStore`, without declaring them
+   * one by one. Written as on the client: `posts.subscribe(input)` with tRPC, `posts(input)` with
+   * oRPC. Call it once, next to the client, not in a component.
+   *
+   * ```tsx
+   * export const live = feed.sources(({ api }) => api);
+   *
+   * const messages = useLive(live.messages.subscribe(roomId)); // tRPC
+   * const messages = useLive(live.messages(roomId));           // oRPC
+   * ```
+   */
+  sources<A>(api: (connection: C) => A): LiveSources<A>;
+  /**
+   * One procedure and its input, as `sources` does for all. `name` identifies the
    * procedure in this client: the same name and input are the same subscription.
    *
    * ```tsx
@@ -314,7 +357,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       if (mine !== turn) return; // stopped or restarted by what `halt` called
       const last = valueOf(shown);
       if (failed || !worked)
-        show({ status: "error", error: { message: messageOf(error), lost: true }, ...(last && { ...last, stale: true }) });
+        show({ status: "lost", error: { message: messageOf(error) }, ...(last && { ...last, stale: true }) });
       else interrupted();
       if (mine !== turn) return; // or by `onState`
       if (failed && retry.when && !retry.when(error)) return;
@@ -405,17 +448,44 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
     };
   }
 
+  type Start = (input: unknown, on: LiveSubscriber<never>) => LiveSubscription<never>;
+  const sourceOf = (name: unknown, start: (connection: C, on: LiveSubscriber<never>) => LiveSubscription<never>, input: unknown) => ({
+    queryKey: input === undefined ? [id, name] : [id, name, input], // `null` is an input
+    follow: (onState: (state: LiveClientState<never>) => void, onRestart: () => void, onLost: () => void) =>
+      follow<never>(start, onState, onRestart, onLost),
+    restarts: () => restarts,
+  });
+
+  let trees = 0;
+  /** Any path of the client, whatever its procedures: they are only known by their types. */
+  const sources = (api: (connection: C) => unknown) => {
+    const tree = ++trees; // two of them may have the same path for different procedures
+    const at = (path: string[]): unknown =>
+      new Proxy(() => {}, {
+        // Not a promise: it can be returned by an async function.
+        get: (_, key) => (typeof key === "symbol" || key === "then" ? undefined : at([...path, key])),
+        apply: (_, __, [input]: [unknown?]) =>
+          sourceOf(
+            [tree, ...path],
+            (connection, on) => {
+              // Called on its parent, as the application would.
+              const root = { "": api(connection) };
+              const steps = ["", ...path];
+              const last = steps.pop()!;
+              const parent = steps.reduce<unknown>((value, key) => (value as Record<string, unknown>)[key], root);
+              return (parent as Record<string, Start>)[last]!(input, on);
+            },
+            input
+          ),
+      });
+    return at([]);
+  };
+
   return {
     follow: (start, onState) => follow(start, onState),
-    source: (name: string, procedure: (connection: C) => LiveProcedure, input?: unknown) => {
-      type Start = (input: unknown, on: LiveSubscriber<never>) => LiveSubscription<never>;
-      return {
-        queryKey: input === undefined ? [id, name] : [id, name, input], // `null` is an input
-        follow: (onState: (state: LiveClientState<never>) => void, onRestart: () => void, onLost: () => void) =>
-          follow<never>((connection, on) => (procedure(connection) as unknown as Start)(input, on), onState, onRestart, onLost),
-        restarts: () => restarts,
-      };
-    },
+    sources: sources as never, // its type is too deep to compare
+    source: (name: string, procedure: (connection: C) => LiveProcedure, input?: unknown) =>
+      sourceOf(name, (connection, on) => (procedure(connection) as unknown as Start)(input, on), input),
     restart() {
       restarts++;
       const all = [...follows];
