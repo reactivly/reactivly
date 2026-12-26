@@ -10,8 +10,8 @@ import {
 } from "./live-client.js";
 
 /**
- * A live procedure and its input. tRPC's `subscriptionOptions(input)` is one; for oRPC, give a key
- * and a function that opens the stream.
+ * A live procedure and its input: tRPC's `subscriptionOptions(input)`, or `liveOptions(procedure, input)`
+ * for oRPC. Anything else can give a key, and a function that starts the subscription.
  */
 export interface LiveSource<U extends AnyLiveUpdate> {
   /** Identifies the procedure and its input: another key is another subscription. */

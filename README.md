@@ -40,7 +40,7 @@ marks these changes as **Breaking**.
 
 ```ts
 // state.ts
-import { createRoot, createSignal } from "@solidjs/signals";
+import { createSignal } from "@solidjs/signals";
 import { createLiveQuery } from "@reactivly/core";
 import { createPgListener } from "@reactivly/core/pg";
 import { db, items } from "./db"; // your Drizzle setup
@@ -58,52 +58,94 @@ export const itemCount = createLiveQuery(async () => {
   return row.n;
 });
 
+// One query per value of `min`, shared by the clients that ask for it
 export const postsByLength = createLiveQuery(async (min: number) => {
   const table = items$();
   return db.select().from(table).where(sql`length(${table.name}) >= ${min}`);
 });
-
-// One root per connection
-export const createSession = () =>
-  createRoot((dispose) => {
-    const [minLength, setMinLength] = createSignal(0);
-
-    // This client's posts: the shared query for its own filter
-    const posts = () => postsByLength(minLength());
-
-    return { minLength, setMinLength, posts, dispose };
-  });
 ```
 
 ### 2. Serve it
 
-With **tRPC v11** (WebSocket):
+With **tRPC v11**:
 
 ```ts
 import { initTRPC } from "@trpc/server";
-import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
 import { live } from "@reactivly/core";
+import { z } from "zod";
+
+const t = initTRPC.create();
+
+export const router = t.router({
+  counter: t.procedure.subscription(live(counter)),
+  count: t.procedure.subscription(live(itemCount)),
+  byLength: t.procedure.input(z.number()).subscription(live(({ input }) => postsByLength(input))),
+  increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
+});
+```
+
+With **oRPC**, the procedures are the same:
+
+```ts
+import { os } from "@orpc/server";
+import { live } from "@reactivly/core";
+import { z } from "zod";
+
+export const router = {
+  counter: os.handler(live(counter)),
+  count: os.handler(live(itemCount)),
+  byLength: os.input(z.number()).handler(live(({ input }) => postsByLength(input))),
+  increment: os.handler(() => void setCounter((n) => n + 1)),
+};
+```
+
+Serve the router as usual, over WebSocket or SSE: Reactivly adds nothing there.
+
+#### State the server keeps for one client
+
+What the client chooses goes in the input, as above. Some state belongs to the connection instead: a choice that several
+procedures follow, a place in a room, presence. Create it in a root, one per connection:
+
+```ts
+import { createRoot, createSignal } from "@solidjs/signals";
+
+export const createSession = () =>
+  createRoot((dispose) => {
+    const [minLength, setMinLength] = createSignal(0);
+
+    // Reads the shared query: a live query is never created in a session
+    const posts = () => postsByLength(minLength());
+    const matches = () => posts().length;
+
+    return { setMinLength, posts, matches, dispose };
+  });
+export type Session = ReturnType<typeof createSession>;
+```
+
+With tRPC over WebSocket, `createContext` runs once per connection:
+
+```ts
+import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
 
 export function createContext({ res }: CreateWSSContextFnOptions) {
-  const session = createSession();          // createContext runs once per connection
+  const session = createSession();
   res.once("close", session.dispose);
   return { session };
 }
 const t = initTRPC.context<typeof createContext>().create();
 
 export const router = t.router({
-  counter: t.procedure.subscription(live(counter)),
   posts: t.procedure.subscription(live(({ ctx }) => ctx.session.posts)),
-  increment: t.procedure.mutation(() => void setCounter((n) => n + 1)),
+  matches: t.procedure.subscription(live(({ ctx }) => ctx.session.matches)),
+  // both follow
+  setMinLength: t.procedure.input(z.number()).mutation(({ ctx, input }) => void ctx.session.setMinLength(input)),
 });
 ```
 
-With **oRPC** (WebSocket), the procedures are the same; the session is created per connection and captured in the context:
+With oRPC over WebSocket, create it as the connection opens, and give it in the context:
 
 ```ts
-import { os } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/ws";
-import { live } from "@reactivly/core";
 
 const base = os.$context<{ session: Session }>();
 const router = {
@@ -118,11 +160,11 @@ wss.on("connection", (ws) => {
 });
 ```
 
-#### Over SSE, or across reconnections
+##### Over SSE, or across reconnections
 
-Over SSE (tRPC `httpSubscriptionLink`, oRPC `@orpc/client/fetch`) `live` works the same, but every subscription
-and every mutation is its own HTTP request: the session cannot live in a connection. Identify the client (a cookie,
-a token) and let `createSessions` keep its root:
+Over SSE (tRPC `httpSubscriptionLink`, oRPC `@orpc/client/fetch`), every subscription and every mutation is its own
+HTTP request: the session cannot live in a connection. Identify the client (a cookie, a token) and
+let `createSessions` keep its root:
 
 ```ts
 import { createSessions } from "@reactivly/core";
@@ -156,14 +198,19 @@ type LiveState<T> =
 In React, `useLive` follows any `live()` procedure and returns its `LiveState`:
 
 ```tsx
-import { useLive } from "@reactivly/core/react";
+import { liveOptions, useLive } from "@reactivly/core/react";
 
-const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>, inferred
+const posts = useLive(trpc.byLength.subscriptionOptions(min)); // tRPC: LiveState<Post[]>, inferred
+const posts = useLive(liveOptions(orpc.byLength, min));        // oRPC: the same
+```
 
-const posts = useLive({                                  // oRPC
-  queryKey: orpc.posts.experimental_liveKey(),
-  subscribe: ({ signal }) => client.posts(undefined, { signal }),
-});
+`trpc` and `orpc` are the TanStack Query utils of each: `createTRPCOptionsProxy` and `createTanstackQueryUtils`.
+
+When `min` changes, a new subscription replaces the previous one. `keepPrevious` shows the previous value, with
+`refreshing: true`, until the new one arrives:
+
+```tsx
+const posts = useLive(trpc.byLength.subscriptionOptions(min), { keepPrevious: true });
 ```
 
 The component does not change when the server starts sending [patches](#large-values-send-patches), and a
@@ -431,11 +478,25 @@ One live subscription as a store, for a UI framework without a binding here: `ge
 `subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
 subscribed to while there is a listener. `source` and `retry` are those of `useLive`. With the source of a client, `restart()` also forgets the value kept while nobody listened.
 
+### `liveOptions(procedure, input?)` — `@reactivly/core/client`
+
+A `live()` procedure of oRPC and its input, for `useLive` or `createLiveStore`: what `subscriptionOptions` is to tRPC. Also
+exported by `@reactivly/core/react`.
+
+```tsx
+const orpc = createTanstackQueryUtils(client);  // from @orpc/tanstack-query
+
+const posts = useLive(liveOptions(orpc.posts));
+const messages = useLive({ ...liveOptions(orpc.messages, roomId), enabled: open });
+```
+
+The input and the value are inferred, and a procedure that is not `live()` is refused by the compiler.
+
 ### `useLive(source, options?)` — `@reactivly/core/react`
 
 The `LiveState` of a `live()` procedure, patches applied, with [`stale: true`](#createliveclientoptions--reactivlycoreclient) while it is interrupted. Needs `react` 18 or 19.
 
-- `source`: `trpc.posts.subscriptionOptions(input)` as it is, or `{ queryKey, subscribe, enabled? }`. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, [`liveOptions(orpc.posts, input)`](#liveoptionsprocedure-input--reactivlycoreclient), or `{ queryKey, subscribe, enabled? }` for anything else. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream; write the type of its parameter, or the value is `unknown`. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
 - `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
 - `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one.
