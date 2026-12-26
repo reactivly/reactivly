@@ -545,12 +545,33 @@ await outbox.stop();
 - A server that dies while it sends leaves its row to the others, but nothing tells them. If the next write may be long to come, also run the task on a timer: `createLiveTask(() => (tick(), listener.table(emails)()), …)`, with the [`tick` signal](#createlivequeryfn-options--reactivlycore) set every minute.
 - `source` is a reactive read: a signal, `listener.table()`, `listener.channel()`, `() => due()` for a live query. It is followed, and may be read more than once. What the action reads is not followed.
 - The action gets one object: `value`, the latest value of the source, and `signal`, aborted by `stop()`.
+- The action can return `{ again: ms }`, to [run again at a known time](#work-due-at-a-known-time).
 - The action runs as soon as the source has a value, then at each change of what it reads, even if the value is the same. It can also run when nothing changed (the listener is ready, or has reconnected: something may have been missed). So it must look for the work in the data, and bear having none. For fewer runs, give a live query, which does not change when its result is the same, or a `createMemo`.
 - **One run at a time**, never dropped for a newer one. The changes that arrive during a run make one more, with the latest value.
 - While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
 - `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
 - `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
-- `stop()` aborts `signal`, cancels the waiting retry, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+- `stop()` aborts `signal`, cancels the waiting retry or `again`, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root.
+
+#### Work due at a known time
+
+A notification tells what is written, not what becomes due: an email to send again in 2 minutes, a reminder for tomorrow.
+The action returns when to run next:
+
+```ts
+createLiveTask(listener.table(emails), async ({ signal }) => {
+  while (await sendNextDue(signal));
+  const next = await nextDueAt();             // the earliest date to come, or null
+  return { again: next && next.getTime() - Date.now() };
+});
+```
+
+- One more run, `again` ms after the end of this one. If the source changes first, the task runs at once instead, and that run decides anew.
+- `null`, `undefined` or `Infinity`: nothing is planned, the task waits for the source. So does a number returned alone: it may be a count of rows.
+- **At least 1 s**: less is 1 s, even 0 or a date in the past, so that an action that is wrong about what is due does not run in a loop. No maximum. Anything else than a number goes to `onError`, and plans nothing.
+- A run that fails returns nothing: with `retry` it is tried again, without it the task waits for the source. So does a source that is down: the task runs as soon as it is back.
+- The delay is kept in memory: the date belongs in the database. The first run, when the server starts, finds it again.
+- **Not for polling.** Return the time of something known, and nothing when nothing is due: the task then costs nothing. To notice what is written, use the source.
 
 ### `createReactivly(options?)` — `@reactivly/core`
 

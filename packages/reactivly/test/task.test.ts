@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import {
   createLiveQuery,
   createLiveTask,
+  createReactivly,
   liveStats,
   liveStream,
   type LiveTask,
   type LiveTaskOptions,
+  type LiveTaskResult,
 } from "../src/index.js";
 import { createTestSource } from "../src/testing/index.js";
 import { settle, tick, until } from "./helpers/time.js";
@@ -24,11 +26,11 @@ afterEach(async () => {
 
 /** A task whose runs end by hand. */
 function setup<T>(source: () => T, options: LiveTaskOptions = {}) {
-  const runs: { value: T; signal: AbortSignal; end(): void; fail(error: unknown): void }[] = [];
+  const runs: { value: T; signal: AbortSignal; end(result?: unknown): void; fail(error: unknown): void }[] = [];
   const errors: unknown[] = [];
   const task = createLiveTask(
     source,
-    ({ value, signal }) => new Promise<void>((end, fail) => (ends.push(end), runs.push({ value, signal, end, fail }))),
+    ({ value, signal }) => new Promise<unknown>((end, fail) => (ends.push(() => end(undefined)), runs.push({ value, signal, end, fail }))),
     { onError: (error) => errors.push(error), ...options }
   );
   tasks.push(task);
@@ -278,6 +280,197 @@ describe("createLiveTask", () => {
       t.last().end();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(t.runs).toHaveLength(2);
+    });
+  });
+
+  describe("`again`, returned by the action", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+    const DAY = 86_400_000;
+
+    it("one more run after this delay, with the same value; each run decides anew", async () => {
+      const [n] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end({ again: 60_000 });
+      await pass(59_999);
+      expect(t.runs).toHaveLength(1);
+      await pass(1);
+      expect(t.values()).toEqual([1, 1]);
+      await pass(DAY); // counted from the end of the run
+      t.last().end({ again: 120_000 });
+      await pass(119_999);
+      expect(t.runs).toHaveLength(2);
+      await pass(1);
+      expect(t.runs).toHaveLength(3);
+      t.last().end();
+      await pass(DAY);
+      expect(t.runs).toHaveLength(3);
+    });
+
+    it.each([
+      ["nothing", undefined],
+      ["null", null],
+      ["a number alone, e.g. of rows", 5],
+      ["another object", { rowCount: 5 }],
+      ["`undefined`", { again: undefined }],
+      ["`null`", { again: null }],
+      ["`Infinity`, the minimum of an empty list", { again: Math.min() }],
+    ])("plans nothing for %s", async (_, result) => {
+      const [n] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end(result);
+      await pass(60 * DAY);
+      expect(t.runs).toHaveLength(1);
+      expect(t.errors).toEqual([]);
+    });
+
+    it.each([0, -5000, -Infinity, 10])("%d is 1 s: never a tight loop", async (again) => {
+      const [n] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end({ again });
+      await pass(999);
+      expect(t.runs).toHaveLength(1);
+      await pass(1);
+      expect(t.runs).toHaveLength(2);
+    });
+
+    it.each([NaN, "1000", new Date(0)])("%s is told, plans nothing and is not retried", async (again) => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n, { retry: true });
+      await pass();
+      t.last().end({ again });
+      await pass(DAY);
+      expect(t.errors).toEqual([expect.objectContaining({ message: expect.stringContaining("`again`") })]);
+      expect(t.runs).toHaveLength(1);
+      setN(2);
+      await pass();
+      expect(t.values()).toEqual([1, 2]);
+    });
+
+    it("longer than setTimeout can wait", async () => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end({ again: 60 * DAY });
+      await pass(60 * DAY - 1);
+      expect(t.runs).toHaveLength(1);
+      await pass(1);
+      expect(t.runs).toHaveLength(2);
+      t.last().end({ again: 60 * DAY });
+      await pass(40 * DAY); // in the second part of the wait
+      setN(2);
+      await pass();
+      t.last().end();
+      await pass(60 * DAY);
+      expect(t.values()).toEqual([1, 1, 2]);
+    });
+
+    it("a change before runs at once, instead of it", async () => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end({ again: 60_000 });
+      await pass(30_000);
+      setN(2);
+      await pass();
+      expect(t.values()).toEqual([1, 2]);
+      await pass(60_000); // during the run: the first delay is over, and forgotten
+      t.last().end();
+      await pass(DAY);
+      expect(t.runs).toHaveLength(2);
+    });
+
+    it("a change during the run that asks for it: one run at once, and only that one", async () => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      setN(2);
+      await pass();
+      t.last().end({ again: 60_000 });
+      await pass();
+      expect(t.values()).toEqual([1, 2]);
+      t.last().end();
+      await pass(DAY);
+      expect(t.runs).toHaveLength(2);
+    });
+
+    it("a change during the run it started: one more, never two at once", async () => {
+      const [n, setN] = createSignal(1);
+      const t = setup(n);
+      await pass();
+      t.last().end({ again: 1000 });
+      await pass(1000);
+      setN(2);
+      await pass();
+      expect(t.values()).toEqual([1, 1]);
+      t.last().end();
+      await pass();
+      expect(t.values()).toEqual([1, 1, 2]);
+    });
+
+    it("a run that fails plans nothing more than `retry`", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5); // no jitter
+      const [n] = createSignal(1);
+      const [alone, retried] = [setup(n), setup(n, { retry: { minDelay: 5000 } })];
+      await pass();
+      for (const t of [alone, retried]) t.last().end({ again: 1000 });
+      await pass(1000);
+      for (const t of [alone, retried]) t.last().fail(new Error("down"));
+      await pass(4999);
+      expect([alone.runs.length, retried.runs.length]).toEqual([2, 2]);
+      await pass(1);
+      expect([alone.runs.length, retried.runs.length]).toEqual([2, 3]);
+      retried.last().end({ again: 2000 });
+      await pass(2000);
+      expect(retried.runs).toHaveLength(4);
+    });
+
+    it("the source goes down before, or during the run: one run, when it is back", async () => {
+      const source = createTestSource();
+      const t = setup(source.channel("jobs"));
+      await pass();
+      t.last().end({ again: 1000 });
+      await pass();
+      source.fail(new Error("down"));
+      await pass(DAY);
+      expect(t.runs).toHaveLength(1);
+      source.recover();
+      await pass();
+      expect(t.runs).toHaveLength(2);
+      source.fail(new Error("down again"));
+      await pass();
+      t.last().end({ again: 1000 });
+      await pass(DAY);
+      expect(t.runs).toHaveLength(2);
+      source.recover();
+      await pass();
+      expect(t.runs).toHaveLength(3);
+    });
+
+    it("stop() cancels it, and a run that ends after plans nothing", async () => {
+      const [n] = createSignal(1);
+      const [waiting, running] = [setup(n), setup(n)];
+      await pass();
+      waiting.last().end({ again: 1000 });
+      await pass();
+      await waiting.task.stop();
+      const stopped = running.task.stop();
+      running.last().end({ again: 1000 });
+      await stopped;
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(DAY);
+      expect([waiting.runs.length, running.runs.length]).toEqual([1, 1]);
+    });
+
+    it("works with createReactivly", async () => {
+      const action = vi.fn(async (): Promise<LiveTaskResult> => ({ again: 1000 }));
+      tasks.push(createReactivly().createLiveTask(() => 1, action));
+      await pass();
+      await pass(2000);
+      expect(action).toHaveBeenCalledTimes(3);
     });
   });
 
