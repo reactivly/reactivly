@@ -11,6 +11,8 @@ export type {
 } from "../core/protocol.js";
 export { applyLiveUpdate, applyPatch, liveStates } from "./apply.js";
 export { createLiveClient } from "./live-client.js";
+export { liveOptions } from "./orpc.js";
+export type { LiveOrpcProcedure } from "./orpc.js";
 export { createLiveStore } from "./store.js";
 export type { LiveSource, LiveStore, LiveStoreOptions } from "./store.js";
 export type {
@@ -21,6 +23,7 @@ export type {
   LiveClientSource,
   LiveClientState,
   LiveProcedure,
+  LiveSources,
   LiveSubscriber,
   LiveSubscription,
   LiveValue,

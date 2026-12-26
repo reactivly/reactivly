@@ -18,12 +18,3 @@ const link =
 const client: RouterClient<AppRouter> = createORPCClient(link);
 
 export const orpc = createTanstackQueryUtils(client);
-
-/** What useLive needs to follow a procedure without input. */
-export const liveOptions = <U,>(procedure: {
-  experimental_liveKey(): readonly unknown[];
-  call(input: undefined, options: { signal: AbortSignal }): Promise<AsyncIterable<U>>;
-}) => ({
-  queryKey: procedure.experimental_liveKey(),
-  subscribe: ({ signal }: { signal: AbortSignal }) => procedure.call(undefined, { signal }),
-});

@@ -13,6 +13,7 @@ import {
 } from "../client/index.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
+export { liveOptions } from "../client/index.js";
 export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
@@ -53,13 +54,11 @@ const hashKey = (key: readonly unknown[]) =>
  * ```tsx
  * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
  *
- * const posts = useLive({                                  // oRPC
- *   queryKey: orpc.posts.experimental_liveKey(),
- *   subscribe: ({ signal }) => client.posts(undefined, { signal }),
- * });
+ * const posts = useLive(liveOptions(orpc.posts));          // oRPC
  *
  * // On the connection of a `createLiveClient`, which decides when to start again:
- * const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
+ * const live = feed.sources(({ api }) => api); // once, next to the client
+ * const posts = useLive(live.posts.subscribe());
  * ```
  */
 export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveClientState<T>;

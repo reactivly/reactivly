@@ -1,8 +1,8 @@
-import { useLive } from "@reactivly/core/react";
+import { liveOptions, useLive } from "@reactivly/core/react";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
-import { liveOptions, orpc, transport } from "./orpc.ts";
+import { orpc, transport } from "./orpc.ts";
 
 export function App() {
   return (

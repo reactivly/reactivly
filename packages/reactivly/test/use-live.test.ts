@@ -30,7 +30,7 @@ function procedure<T>() {
 const roots: Root[] = [];
 /** Renders the hook; `states` has the state of every render. */
 function mount<T>(first: LiveSource<LiveUpdate<T>>, options?: UseLiveOptions, wrap = (node: ReactNode) => node) {
-  const states: LiveState<unknown>[] = [];
+  const states: LiveClientState<unknown>[] = [];
   function Component(props: { source: LiveSource<LiveUpdate<T>> }) {
     states.push(useLive(props.source, options));
     return null;
@@ -133,7 +133,7 @@ describe("useLive", () => {
     const hook = mount(p.source(), { retry: { minDelay: 100, when: (e) => (e as Error).message !== "refused" } });
     act(() => p.last().on.onData(ready(1)));
     act(() => p.last().on.onError(new Error("lost")));
-    expect(hook.last()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1, stale: true });
+    expect(hook.last()).toEqual({ status: "lost", error: { message: "lost" }, value: 1, stale: true });
     act(() => vi.advanceTimersByTime(101));
     expect(p.subs).toHaveLength(2);
     act(() => p.last().on.onData(ready(2)));
@@ -248,7 +248,7 @@ describe("with the source of a client", () => {
     return { client, subs, source, last: () => subs.at(-1)!, open: () => subs.filter((s) => s.open).map((s) => s.input) };
   }
   function mountSource(first: LiveClientSource<string>, options?: { keepPrevious?: boolean }, wrap = (node: ReactNode) => node) {
-    const states: LiveState<string>[] = [];
+    const states: LiveClientState<string>[] = [];
     function Component(props: { source: LiveClientSource<string> }) {
       states.push(useLive(props.source, options));
       return null;
@@ -308,7 +308,7 @@ describe("with the source of a client", () => {
     act(() => s.last().on.onData({ status: "error", error: { message: "no" } }));
     expect(hook.last()).toEqual({ status: "error", error: { message: "no" }, value: "one" });
     act(() => s.last().on.onError(new Error("cut")));
-    expect(hook.last()).toEqual({ status: "error", error: { message: "cut", lost: true }, value: "one", stale: true });
+    expect(hook.last()).toEqual({ status: "lost", error: { message: "cut" }, value: "one", stale: true });
     act(() => vi.advanceTimersByTime(101));
     act(() => s.last().on.onData(ready("one")));
     expect(hook.last()).toEqual(ready("one"));
@@ -329,7 +329,7 @@ describe("with the source of a client", () => {
     act(() => old.on.onData(ready("late")));
     act(() => s.last().on.onData({ status: "loading" }));
     act(() => s.last().on.onError(new Error("cut")));
-    expect(hook.last()).toEqual({ status: "error", error: { message: "cut", lost: true } });
+    expect(hook.last()).toEqual({ status: "lost", error: { message: "cut" } });
     act(() => vi.advanceTimersByTime(101));
     act(() => s.last().on.onData(ready("bob")));
     expect(hook.last()).toEqual(ready("bob"));
@@ -348,10 +348,10 @@ describe("with the source of a client", () => {
     s.client.restart();
     expect(store.get()).toEqual({ status: "loading" });
     expect(store.get()).toBe(store.get());
-    const calls: LiveState<string>[] = [];
+    const calls: LiveClientState<string>[] = [];
     store.subscribe(() => calls.push(store.get()));
     s.last().on.onError(new Error("cut"));
-    expect(calls).toEqual([{ status: "error", error: { message: "cut", lost: true } }]);
+    expect(calls).toEqual([{ status: "lost", error: { message: "cut" } }]);
   });
 
   it("restart() just after listening again, before any answer, tells the listener", () => {
@@ -360,7 +360,7 @@ describe("with the source of a client", () => {
     const stop = store.subscribe(() => {});
     s.last().on.onData(ready("ann"));
     stop();
-    const calls: LiveState<string>[] = [];
+    const calls: LiveClientState<string>[] = [];
     store.subscribe(() => calls.push(store.get()));
     s.last().on.onData({ status: "loading" });
     s.client.restart();
@@ -387,6 +387,58 @@ describe("with the source of a client", () => {
   });
 });
 
+describe("sources()", () => {
+  const connection = () => {
+    const calls: unknown[][] = [];
+    const api = {
+      calls,
+      chat: {
+        prefix: "chat",
+        room(input: string, on: On<LiveUpdate<string>>) {
+          calls.push([this.prefix, input, typeof on.onData]); // called on its parent
+          on.onData(ready(input));
+          return { unsubscribe() {} };
+        },
+      },
+    };
+    return api;
+  };
+
+  it("calls the procedure at its path, with its input, only once followed", async () => {
+    const api = connection();
+    const live = createLiveClient({ connect: () => ({ api }) }).sources((c) => c.api);
+    const store = createLiveStore(live.chat.room("a"));
+    expect(api.calls).toEqual([]);
+    const stop = store.subscribe(() => {});
+    expect(api.calls).toEqual([["chat", "a", "function"]]);
+    expect(store.get()).toEqual(ready("a"));
+    stop();
+    expect(await Promise.resolve(live)).toBe(live); // not taken for a promise
+  });
+
+  it("the same path and input are the same subscription; another client, tree or input is not", () => {
+    const client = createLiveClient({ connect: connection });
+    const live = client.sources((c) => c);
+    const key = (source: { queryKey: readonly unknown[] }) => JSON.stringify(source.queryKey);
+    expect(key(live.chat.room("a"))).toBe(key(live.chat.room("a")));
+    const others = [
+      live.chat.room("b"),
+      client.sources((c) => c).chat.room("a"),
+      createLiveClient({ connect: connection }).sources((c) => c).chat.room("a"),
+      client.source("chat.room", (c) => c.chat.room, "a"),
+    ];
+    expect(new Set([live.chat.room("a"), ...others].map(key)).size).toBe(5);
+  });
+
+  it("a path that is not there: the state is lost, and says so", () => {
+    const live = createLiveClient({ connect: () => ({}) as ReturnType<typeof connection> }).sources((c) => c);
+    const store = createLiveStore(live.chat.room("a"));
+    const stop = store.subscribe(() => {});
+    expect(store.get()).toMatchObject({ status: "lost", error: { message: expect.stringMatching(/undefined/) } });
+    stop();
+  });
+});
+
 describe("createLiveStore", () => {
   it("shares one subscription, and keeps its value for the next listener", () => {
     const p = procedure<number>();
@@ -406,7 +458,7 @@ describe("createLiveStore", () => {
     p.last().on.onData({ status: "loading" });
     expect(store.get()).toEqual(ready(1));
     p.last().on.onError(new Error("lost"));
-    expect(store.get()).toEqual({ status: "error", error: { message: "lost", lost: true }, value: 1, stale: true });
+    expect(store.get()).toEqual({ status: "lost", error: { message: "lost" }, value: 1, stale: true });
   });
 
   it("a value kept while nobody listened is stale when the connection is cut", () => {
@@ -415,7 +467,7 @@ describe("createLiveStore", () => {
     const stop = store.subscribe(() => {});
     p.last().on.onData(ready(1));
     stop();
-    const calls: LiveState<number>[] = [];
+    const calls: LiveClientState<number>[] = [];
     store.subscribe(() => calls.push(store.get()));
     p.last().on.onConnectionStateChange({ state: "connecting", error: null }); // it opens
     expect(calls).toEqual([]);

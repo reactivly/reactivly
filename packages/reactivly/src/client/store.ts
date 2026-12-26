@@ -10,8 +10,8 @@ import {
 } from "./live-client.js";
 
 /**
- * A live procedure and its input. tRPC's `subscriptionOptions(input)` is one; for oRPC, give a key
- * and a function that opens the stream.
+ * A live procedure and its input: tRPC's `subscriptionOptions(input)`, or `liveOptions(procedure, input)`
+ * for oRPC. Anything else can give a key, and a function that starts the subscription.
  */
 export interface LiveSource<U extends AnyLiveUpdate> {
   /** Identifies the procedure and its input: another key is another subscription. */
@@ -80,7 +80,7 @@ export function createLiveStore<T>(
     // Loading again (listened to again, or with an initial value): what is shown stays meanwhile.
     if (next.status === "loading" && state.status !== "loading") return;
     // An error keeps the last value, also one received before the last stop. Not the initial one.
-    if (next.status === "error" && !("value" in next) && received && state.status !== "loading" && "value" in state)
+    if (next.error && !("value" in next) && received && state.status !== "loading" && "value" in state)
       next = { ...next, value: state.value, stale: true };
     if (next.status === "ready" || "value" in next) received = true; // an error can come with a value
     set(next);
