@@ -1,5 +1,30 @@
 # @reactivly/core
 
+## 0.10.0
+
+### Minor Changes
+
+- c2a669e: **Breaking:** `@reactivly/core/pg` reads a dot in the name of a table as its schema: `"chat.messages"`, as Kysely writes it, is the table `messages` of `chat`, on the same channel as the Drizzle table of `pgSchema("chat")`. A table whose own name holds a dot can no longer be given as a string.
+- b54df0e: The action of `createLiveTask` can return `{ again: ms }` to run once more after this delay, for work due at a known time
+  that no change of the source will tell: a retry in 2 minutes, a reminder. A change that comes first runs the task at once
+  instead, and `stop()` cancels it. At least 1 s, so that a wrong delay does not run in a loop.
+- c43e0de: **Breaking:** the action of `createLiveTask` gets one object, `{ value, signal }`, instead of `(value, { signal })`. No more
+  `_` to skip the value of a channel. `LiveTaskCall` is now `LiveTaskCall<T>`, with the `value`.
+
+  ```ts
+  // before
+  createLiveTask(source, (value, { signal }) => save(value, signal));
+  createLiveTask(listener.channel("outbox"), (_, { signal }) =>
+    sendPending(signal),
+  );
+
+  // after
+  createLiveTask(source, ({ value, signal }) => save(value, signal));
+  createLiveTask(listener.channel("outbox"), ({ signal }) =>
+    sendPending(signal),
+  );
+  ```
+
 ## 0.9.0
 
 ### Minor Changes
