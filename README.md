@@ -198,6 +198,8 @@ type LiveState<T> =
   | { status: "error"; error: { message: string }; value?: T }; // value: the last good one
 ```
 
+`value` and `error` can be read whatever the status: they are `undefined` when there is none.
+
 In React, `useLive` follows any `live()` procedure and returns its `LiveState`:
 
 ```tsx
@@ -216,6 +218,17 @@ When `min` changes, a new subscription replaces the previous one. `keepPrevious`
 const posts = useLive(trpc.byLength.subscriptionOptions(min), { keepPrevious: true });
 ```
 
+Most components only need the value:
+
+```tsx
+const { value: posts, status, error } = useLive(trpc.byLength.subscriptionOptions(min));
+if (status === "error") return <p>{error.message}</p>; // the procedure answered with an error
+return posts ? <List posts={posts} /> : <Spinner />;
+```
+
+When the subscription itself fails (connection, refusal by a middleware), the status is `lost`, with the last value: it
+starts again by itself.
+
 The component does not change when the server starts sending [patches](#large-values-send-patches), and a
 subscription that ends starts again. Anywhere else, use your transport's client as usual. See the [examples](examples).
 
@@ -225,7 +238,7 @@ subscription that ends starts again. Anywhere else, use your transport's client 
 transport: it applies the updates, and starts a subscription again when it ends.
 
 ```ts
-import { createLiveClient, type LiveState } from "@reactivly/core/client";
+import { createLiveClient, type LiveClientState } from "@reactivly/core/client";
 
 export const feed = createLiveClient({
   connect: () => {
@@ -237,7 +250,7 @@ export const feed = createLiveClient({
 
 const stop = feed.follow(
   ({ api }, on) => api.posts.subscribe(undefined, on),
-  (state: LiveState<Post[]>) => render(state),
+  (state: LiveClientState<Post[]>) => render(state),
 );
 feed.restart(); // the account changed
 ```
@@ -246,12 +259,14 @@ tRPC resumes what a network cut interrupted, but not a subscription the server r
 this does, on the same connection. When the server reads the token as the connection opens, as here,
 an expired one is only replaced by a new connection: call `feed.restart()`.
 
-In React, `useLive` follows a procedure on that connection, with `feed.source(name, procedure, input)`:
+In React, `useLive` follows a procedure on that connection. `feed.sources` gives them all, written as on the client:
 
 ```tsx
-const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));                // tRPC: LiveState<Post[]>, inferred
-const messages = useLive(feed.source("messages", ({ api }) => api.messages.subscribe, roomId)); // with an input
-const posts = useLive(feed.source("posts", ({ api }) => api.posts));                          // oRPC
+export const live = feed.sources(({ api }) => api); // once, next to `feed`
+
+const posts = useLive(live.posts.subscribe());            // tRPC: the value is inferred
+const messages = useLive(live.messages.subscribe(roomId)); // with an input
+const messages = useLive(live.messages(roomId));           // oRPC
 ```
 
 After `feed.restart()`, every component is `loading` until its new value: nothing of the previous account stays.
@@ -260,7 +275,7 @@ During a cut, the last value stays, with `stale: true`: it may be out of date. T
 received since, even the same one, and not as soon as the connection is open again:
 
 ```tsx
-const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
+const posts = useLive(live.posts.subscribe());
 if (posts.status === "loading") return <Spinner />;
 return (
   <>
@@ -448,16 +463,17 @@ The client side of patches, for any runtime and transport, with no dependency (n
 
 The client:
 
-- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveState<Post[]>) => …`, or `LiveClientState<Post[]>` to read `stale` and `error.lost`): the compiler checks it against the procedure.
-- `onState` gets whole `LiveState`s, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives an `error` with the last value, then `ready` once it is back, even if the value is the same. `error.lost` is `true` when the subscription itself failed and starts again (unless `when` gave up), and is absent for an error of what the procedure reads.
-- `source(name, procedure, input?)`: a procedure for `useLive` or `createLiveStore`, on this connection. `procedure(connection)` returns the function to call, `api.posts.subscribe` with tRPC, `api.posts` with oRPC: the input and the value are inferred. `name` identifies the procedure in this client: give each its own.
+- `follow(start, onState)` returns the function that stops it. `start(connection, on)` starts one subscription: `api.posts.subscribe(input, on)` with tRPC, or a stream with oRPC, `api.posts(input, { signal: on.signal })`. Annotate the state (`(state: LiveClientState<Post[]>) => …`): the compiler checks it against the procedure. A `LiveClientState` is a `LiveState` with `stale` and the status `lost`.
+- `onState` gets whole states, patches applied. A state with the same content as the previous one is not given again, and an unchanged value keeps its reference. A subscription that fails gives a `lost` state with the last value and the `error`, then `ready` once it is back, even if the value is the same. It starts again, unless `when` gave up. The status `error` is only for an error of what the procedure reads.
+- `sources(api)`: every live procedure, for `useLive` or `createLiveStore`, on this connection. `api(connection)` returns the client; then write the call as on the client, without the callbacks: `live.posts.subscribe(input)` with tRPC, `live.posts(input)` with oRPC, routers included (`live.chat.messages`). The input and the value are inferred, and what is not `live()` is left out. Call it once, outside of components: each call makes other subscriptions.
+- `source(name, procedure, input?)`: the same for one procedure: a source for `useLive` or `createLiveStore`, on this connection. `procedure(connection)` returns the function to call, `api.posts.subscribe` with tRPC, `api.posts` with oRPC: the input and the value are inferred. `name` identifies the procedure in this client: give each its own.
 - `restart()`: a new connection for everything, e.g. for another account. Values are forgotten (`loading`), late answers to the previous subscriptions are ignored.
 - `close()`: stops everything.
 
-`stale: true` is on a state, `ready` or `error`, whose value was received before the subscription was interrupted. Only the client sets it:
+`stale: true` is on a state, `ready`, `error` or `lost`, whose value was received before the subscription was interrupted. Only the client sets it:
 
 - A cut that tRPC repairs by itself (WebSocket or SSE): the last state again, with `stale`. Told once, however many attempts it takes.
-- `lost()`, or a subscription that fails: the `error` state, with `stale` if it keeps a value. A subscription the server completes: the last state, with `stale`, until it has started again.
+- `lost()`, or a subscription that fails: the `lost` state, with `stale` if it keeps a value. A subscription the server completes: the last state, with `stale`, until it has started again.
 - It goes away with the first value received since. An error read by the procedure that comes without a value keeps the old one, still `stale`.
 - Never before the first value (`loading`), nor after `restart()` (`loading` too).
 
@@ -499,13 +515,13 @@ clients whose procedures have the same names, give each its own `path`, so that 
 
 ### `useLive(source, options?)` — `@reactivly/core/react`
 
-The `LiveState` of a `live()` procedure, patches applied, with [`stale: true`](#createliveclientoptions--reactivlycoreclient) while it is interrupted. Needs `react` 18 or 19.
+The state of a `live()` procedure, patches applied, with [`stale: true`](#createliveclientoptions--reactivlycoreclient) while it is interrupted. Needs `react` 18 or 19.
 
-- `source`: `trpc.posts.subscriptionOptions(input)` as it is, [`liveOptions(orpc.posts, input)`](#liveoptionsprocedure-input--reactivlycoreclient), or `{ queryKey, subscribe, enabled? }` for anything else. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream; write the type of its parameter, or the value is `unknown`. The callbacks given to `subscriptionOptions` are not called. Or `client.source(…)` of a `createLiveClient`; add `enabled` with `{ ...client.source(…), enabled }`.
+- `source`: `trpc.posts.subscriptionOptions(input)` as it is, [`liveOptions(orpc.posts, input)`](#liveoptionsprocedure-input--reactivlycoreclient), or `{ queryKey, subscribe, enabled? }` for anything else. `subscribe({ signal, onData, onError, onComplete })` returns `{ unsubscribe }` or a stream; write the type of its parameter, or the value is `unknown`. The callbacks given to `subscriptionOptions` are not called. Or a procedure of `client.sources(…)`, with a `createLiveClient`; add `enabled` with `{ ...live.posts.subscribe(), enabled }`.
 - `queryKey` must hold the input: another key is another subscription, and `loading` again at once.
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
 - `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one, or an error.
-- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is an `error` with the last value.
+- `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is `lost`, with the last value.
 - Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
 

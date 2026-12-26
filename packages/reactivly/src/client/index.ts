@@ -23,6 +23,7 @@ export type {
   LiveClientSource,
   LiveClientState,
   LiveProcedure,
+  LiveSources,
   LiveSubscriber,
   LiveSubscription,
   LiveValue,

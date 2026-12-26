@@ -6,10 +6,13 @@ export interface LiveError {
   message: string;
 }
 
-/** What a live subscription emits. */
+/**
+ * What a live subscription emits. `value` and `error` can be read whatever the status: they are
+ * `undefined` when there is none.
+ */
 export type LiveState<T> =
-  | { status: "loading" }
-  | { status: "ready"; value: T; refreshing: boolean }
+  | { status: "loading"; value?: undefined; error?: undefined }
+  | { status: "ready"; value: T; refreshing: boolean; error?: undefined }
   | { status: "error"; error: LiveError; value?: T };
 
 /** The key of a row in a patched list: a string or a number, as JSON keeps it. */

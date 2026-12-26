@@ -57,7 +57,8 @@ const hashKey = (key: readonly unknown[]) =>
  * const posts = useLive(liveOptions(orpc.posts));          // oRPC
  *
  * // On the connection of a `createLiveClient`, which decides when to start again:
- * const posts = useLive(feed.source("posts", ({ api }) => api.posts.subscribe));
+ * const live = feed.sources(({ api }) => api); // once, next to the client
+ * const posts = useLive(live.posts.subscribe());
  * ```
  */
 export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveClientState<T>;
