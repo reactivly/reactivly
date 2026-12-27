@@ -1,6 +1,6 @@
 # Proposition : `createLiveQuery`, un lecteur de requêtes live sans memo async
 
-Statut : implémentée (branche `live-query`), décembre 2026. Mesures : [`bench/README.md`](../bench/README.md).
+Statut : implémentée (branche `live-query`), décembre 2026. Mesures : [`bench/README.md`](../../bench/README.md).
 
 ## Pourquoi
 

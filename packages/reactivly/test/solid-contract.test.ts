@@ -279,7 +279,7 @@ describe("stores held by plain values (src/core/stores.ts)", () => {
   });
 });
 
-describe("reading a value right after writing it (README, Patterns)", () => {
+describe("reading a value right after writing it (docs/patterns.md)", () => {
   it("writes are grouped: read what the setter returns, or flush", async () => {
     const [n, setN] = createSignal(1);
     const double = createMemo(() => n() * 2);
