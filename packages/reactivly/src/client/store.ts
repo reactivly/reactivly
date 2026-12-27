@@ -44,7 +44,8 @@ export interface LiveStore<T> {
 
 /**
  * The state of one live subscription, patches applied, for a UI framework without a binding here.
- * `source` is a subscription of its own, or one of a client (`client.source(…)`). In React, use
+ * `source` is a subscription of its own, or one of a client (`client.sources(…)`), shared by all the
+ * stores and components that follow the same procedure with the same input. In React, use
  * `useLive` from `@reactivly/core/react`.
  */
 export function createLiveStore<T>(
@@ -59,11 +60,14 @@ export function createLiveStore<T>(
   source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
   options: LiveStoreOptions<T> = {}
 ): LiveStore<T> {
-  const { follow, restarts } = "follow" in source ? source : own<T>(source, options.retry);
+  const { follow, current, restarts } = "follow" in source ? source : own<T>(source, options.retry);
   const listeners = new Set<() => void>();
-  let state: LiveClientState<T> = options.initial ?? loading;
+  // What others already follow, at once: it is more recent than the initial one.
+  const known = source.enabled === false ? undefined : current();
+  const already = known && known.status !== "loading" ? known : undefined;
+  let state: LiveClientState<T> = already ?? options.initial ?? loading;
   let restart = restarts(); // the one `state` was received after
-  let received = false; // or `state` is still the initial one
+  let received = already !== undefined; // or `state` is still the initial one
   let following = false; // true before `stop` is set: a source may give its first state at once
   let stop: (() => void) | undefined;
 
@@ -77,6 +81,7 @@ export function createLiveStore<T>(
     state = loading;
   };
   const onState = (next: LiveClientState<T>) => {
+    if (next === state) return; // taken from the others when this store was created
     // Loading again (listened to again, or with an initial value): what is shown stays meanwhile.
     if (next.status === "loading" && state.status !== "loading") return;
     // An error keeps the last value, also one received before the last stop. Not the initial one.

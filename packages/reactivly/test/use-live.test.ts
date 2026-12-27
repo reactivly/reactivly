@@ -387,6 +387,209 @@ describe("with the source of a client", () => {
   });
 });
 
+describe("one subscription for the same source", () => {
+  function setup() {
+    const subs: { input: unknown; on: On<LiveUpdate<string>>; open: boolean }[] = [];
+    const client = createLiveClient({
+      connect: () => (input: unknown, on: On<LiveUpdate<string>>) => {
+        const sub = { input, on, open: true };
+        subs.push(sub);
+        return { unsubscribe: () => void (sub.open = false) };
+      },
+      retry: { minDelay: 100 },
+    });
+    const source = (input?: unknown) => client.source("text", (call) => call, input) as LiveClientSource<string>;
+    return { client, subs, source, last: () => subs.at(-1)!, open: () => subs.filter((s) => s.open).length };
+  }
+  function mountSource(first: LiveClientSource<string>, options?: { keepPrevious?: boolean }) {
+    const states: LiveClientState<string>[] = [];
+    function Component(props: { source: LiveClientSource<string> }) {
+      states.push(useLive(props.source, options));
+      return null;
+    }
+    const root = createRoot(dom.createElement("div"));
+    roots.push(root);
+    const render = (source: LiveClientSource<string>) => act(() => root.render(createElement(Component, { source })));
+    render(first);
+    return { states, render, last: () => states.at(-1), unmount: () => act(() => root.unmount()) };
+  }
+
+  it("two components: the second has the value at its first render, the last one stops it", () => {
+    const s = setup();
+    const a = mountSource(s.source({ x: 1, y: 2 }));
+    act(() => s.last().on.onData(ready("one")));
+    const b = mountSource(s.source({ y: 2, x: 1 }));
+    expect(b.states).toEqual([ready("one")]); // and no second render
+    expect(s.subs).toHaveLength(1);
+    act(() => s.last().on.onData(ready("two")));
+    expect([a.last(), b.last()]).toEqual([ready("two"), ready("two")]);
+    a.unmount();
+    expect(s.open()).toBe(1);
+    b.unmount();
+    expect(s.open()).toBe(0);
+    mountSource(s.source({ x: 1, y: 2 }));
+    expect(s.subs).toHaveLength(2);
+  });
+
+  it("restart(): all are loading, one subscription starts again, and a new component never sees the old value", () => {
+    const s = setup();
+    const a = mountSource(s.source());
+    const b = mountSource(s.source());
+    act(() => s.last().on.onData(ready("ann")));
+    // Another store restarted first, from which the same source is read before its turn.
+    const early: unknown[] = [];
+    const other = createLiveStore(s.source("other"));
+    const late = createLiveStore(s.source("late"));
+    const stops = [late.subscribe(() => {})];
+    s.last().on.onData(ready("ann's"));
+    stops.push(other.subscribe(() => {}));
+    s.last().on.onData(ready("x"));
+    stops.push(createLiveStore(s.source()).subscribe(() => early.push(createLiveStore(s.source("late")).get())));
+    early.length = 0;
+    act(() => s.client.restart());
+    expect(early.length).toBeGreaterThan(0);
+    expect(JSON.stringify(early)).not.toMatch(/ann/);
+    expect([a.last(), b.last()]).toEqual([{ status: "loading" }, { status: "loading" }]);
+    expect(s.open()).toBe(3);
+    stops.forEach((stop) => stop());
+  });
+
+  it("a component that comes during a cut has the stale value, then the new one", () => {
+    const s = setup();
+    const a = mountSource(s.source());
+    act(() => s.last().on.onData(ready("one")));
+    act(() => s.last().on.onError(new Error("cut")));
+    const b = mountSource(s.source());
+    expect(b.states).toEqual([{ status: "lost", error: { message: "cut" }, value: "one", stale: true }]);
+    act(() => vi.advanceTimersByTime(101));
+    expect(s.subs).toHaveLength(2);
+    act(() => s.last().on.onData(ready("two")));
+    expect([a.last(), b.last()]).toEqual([ready("two"), ready("two")]);
+  });
+
+  it("keepPrevious stays in its component", () => {
+    const s = setup();
+    const a = mountSource(s.source(1), { keepPrevious: true });
+    act(() => s.last().on.onData(ready("one")));
+    a.render(s.source(2));
+    const b = mountSource(s.source(2));
+    expect(a.last()).toEqual(ready("one", true));
+    expect(b.last()).toEqual({ status: "loading" });
+    act(() => s.last().on.onData(ready("two")));
+    expect([a.last(), b.last()]).toEqual([ready("two"), ready("two")]);
+    a.render(s.source(1));
+    a.states.length = 0;
+    a.render(s.source(2)); // followed by the other one: no previous value needed
+    expect(new Set(a.states.map((state) => state.value))).toEqual(new Set(["two"]));
+  });
+
+  it("inputs that JSON writes alike are not shared", () => {
+    const s = setup();
+    const stops = [new Map([[1, 1]]), new Map([[2, 2]]), new Date(0), new Date(0).toISOString()].map((input) =>
+      createLiveStore(s.source(input)).subscribe(() => {})
+    );
+    expect(s.open()).toBe(4);
+    stops.forEach((stop) => stop());
+  });
+
+  it("listeners that throw, leave or cause the next state: the others get every state, in order", () => {
+    const s = setup();
+    const seen: string[][] = [[], []];
+    const follow = (at: number, then: (state: LiveClientState<string>) => void = () => {}) => {
+      const store = createLiveStore(s.source());
+      return store.subscribe(() => {
+        const state = store.get();
+        seen[at]!.push(state.value ?? state.status);
+        then(state);
+      });
+    };
+    const stops = [
+      follow(0, (state) => {
+        if (state.value === "one") s.last().on.onData(ready("two"));
+        if (state.value === "two") stops[0]!();
+        if (state.value === "one") throw new Error("a bug of the page");
+      }),
+      follow(1),
+    ];
+    s.last().on.onData(ready("one"));
+    expect(() => vi.runAllTimers()).toThrow("a bug of the page");
+    s.last().on.onData(ready("three"));
+    expect(seen).toEqual([["one", "two"], ["one", "two", "three"]]);
+    expect(s.open()).toBe(1);
+    stops[1]!();
+    expect(s.open()).toBe(0);
+  });
+
+  it("after close(), following again opens a new subscription", () => {
+    const s = setup();
+    const old = createLiveStore(s.source()).subscribe(() => {});
+    s.last().on.onData(ready("one"));
+    s.client.close();
+    const store = createLiveStore(s.source());
+    expect(store.get()).toEqual({ status: "loading" });
+    const stop = store.subscribe(() => {});
+    old(); // of the closed one: stops nothing else
+    expect([s.subs.length, s.open()]).toEqual([2, 1]);
+    stop();
+    expect(s.open()).toBe(0);
+  });
+});
+
+describe("select", () => {
+  type Player = { id: number; name: string; x: number };
+  const players = (x: number, name = "ann"): Player[] => [{ id: 1, name, x }];
+  function mountSelect<S>(select: (value: Player[], factor: number) => S) {
+    const p = procedure<Player[]>();
+    const states: LiveClientState<S>[] = [];
+    function Component({ factor }: { factor: number }) {
+      states.push(useLive(p.source(), { select: (value) => select(value, factor) })); // a new function each time
+      return null;
+    }
+    const root = createRoot(dom.createElement("div"));
+    roots.push(root);
+    const render = (factor: number) => act(() => root.render(createElement(Component, { factor })));
+    render(1);
+    return { ...p, states, render };
+  }
+
+  it("renders again only when the selected content changes, and keeps its reference", () => {
+    const hook = mountSelect((list) => list.map(({ id, name }) => ({ id, name })));
+    act(() => hook.last().on.onData(ready(players(0))));
+    const renders = hook.states.length;
+    const { value } = hook.states.at(-1)!;
+    expect(value).toEqual([{ id: 1, name: "ann" }]);
+    for (let x = 1; x < 10; x++) act(() => hook.last().on.onData(ready(players(x))));
+    expect(hook.states).toHaveLength(renders);
+    act(() => hook.last().on.onData(ready(players(9), true)));
+    expect(hook.states).toHaveLength(renders + 1);
+    expect(hook.states.at(-1)).toEqual(ready([{ id: 1, name: "ann" }], true));
+    expect(hook.states.at(-1)!.value).toBe(value);
+    act(() => hook.last().on.onData(ready(players(9, "bob"))));
+    expect(hook.states.at(-1)!.value).toEqual([{ id: 1, name: "bob" }]);
+  });
+
+  it("uses what the component gives it now", () => {
+    const hook = mountSelect((list, factor) => list[0]!.x * factor);
+    act(() => hook.last().on.onData(ready(players(2))));
+    expect(hook.states.at(-1)).toEqual(ready(2));
+    hook.render(10);
+    expect(hook.states.at(-1)).toEqual(ready(20));
+    expect(hook.subs).toHaveLength(1);
+  });
+
+  it("is not called without a value, and is with the last one of an error", () => {
+    const select = vi.fn((list: Player[]) => list.length);
+    const hook = mountSelect(select);
+    act(() => hook.last().on.onError(new Error("cut")));
+    expect(select).not.toHaveBeenCalled();
+    expect(hook.states.at(-1)).toEqual({ status: "lost", error: { message: "cut" } });
+    act(() => hook.last().on.onData(ready(players(1))));
+    act(() => vi.advanceTimersByTime(1001));
+    act(() => hook.last().on.onData({ status: "error", error: { message: "down" }, value: players(1) }));
+    expect(hook.states.at(-1)).toEqual({ status: "error", error: { message: "down" }, value: 1 });
+  });
+});
+
 describe("sources()", () => {
   const connection = () => {
     const calls: unknown[][] = [];

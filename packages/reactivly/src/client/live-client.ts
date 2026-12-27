@@ -2,6 +2,7 @@
 // order, subscriptions started again when they end.
 import type { LiveError, LiveState, LiveUpdate } from "../core/protocol.js";
 import { applyLiveUpdate } from "./apply.js";
+import { same } from "./same.js";
 
 /**
  * A `LiveState` as a client gives it, with what only the client knows: `stale`, and the status `lost`.
@@ -113,6 +114,8 @@ export interface LiveClientSource<T> {
    * `onLost` when it is cut before its first value: one kept from a previous `follow` is stale.
    */
   readonly follow: (onState: (state: LiveClientState<T>) => void, onRestart: () => void, onLost: () => void) => () => void;
+  /** The state already received for this key, if something follows it now. */
+  readonly current: () => LiveClientState<T> | undefined;
   /** How many times the client restarted: a value kept from before belongs to another account. */
   readonly restarts: () => number;
 }
@@ -190,32 +193,6 @@ export interface LiveClient<C> {
   close(): void;
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object";
-
-/**
- * Same content, for plain values and dates. Anything else is only equal to itself. Close to `equal` of
- * the core, on purpose: the client imports no code from it, only types.
- */
-function sameContent(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (!isObject(a) || !isObject(b)) return false;
-  const proto = Object.getPrototypeOf(a) as unknown;
-  if (proto !== Object.getPrototypeOf(b)) return false;
-  if (Array.isArray(a)) return a.length === (b as unknown as unknown[]).length && a.findIndex((v, i) => !sameContent(v, b[i])) < 0; // sees holes
-  if (a instanceof Date) return a.getTime() === (b as unknown as Date).getTime();
-  if (proto !== Object.prototype && proto !== null) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && sameContent(a[k], b[k]));
-}
-
-function same(a: unknown, b: unknown): boolean {
-  try {
-    return sameContent(a, b);
-  } catch {
-    return false; // a value that contains itself
-  }
-}
-
 /** The last value of a state, if it has one, and whether it is stale. */
 const valueOf = <T>(state: LiveClientState<T> | undefined): { value: T; stale?: true } | undefined =>
   state && state.status !== "loading" && "value" in state
@@ -245,6 +222,25 @@ interface Follow {
   losing(): () => void;
 }
 
+/** One of those who follow the same source. */
+interface Listener {
+  onState(state: LiveClientState<never>): void;
+  onRestart(): void;
+  onLost(): void;
+}
+
+/** One subscription for all those who follow the same source. */
+interface Shared {
+  readonly key: readonly unknown[];
+  readonly listeners: Set<Listener>;
+  /** The last state given to them, and what the client's `restarts` was then. */
+  state: LiveClientState<never> | undefined;
+  restart: number;
+  /** Cut before its first value. */
+  lost: boolean;
+  stop: (() => void) | undefined;
+}
+
 /** How a subscription ends: no longer wanted, by itself, or with its connection. */
 type End = "stopped" | "over" | "lost";
 
@@ -270,6 +266,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
   const id = ++clients;
   let restarts = 0;
   const follows = new Set<Follow>();
+  const shared = new Set<Shared>();
   let connection: { value: C } | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -449,12 +446,63 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
   }
 
   type Start = (input: unknown, on: LiveSubscriber<never>) => LiveSubscription<never>;
-  const sourceOf = (name: unknown, start: (connection: C, on: LiveSubscriber<never>) => LiveSubscription<never>, input: unknown) => ({
-    queryKey: input === undefined ? [id, name] : [id, name, input], // `null` is an input
-    follow: (onState: (state: LiveClientState<never>) => void, onRestart: () => void, onLost: () => void) =>
-      follow<never>(start, onState, onRestart, onLost),
-    restarts: () => restarts,
-  });
+  type StartOn = (connection: C, on: LiveSubscriber<never>) => LiveSubscription<never>;
+
+  // By content, not by a text of the key: two inputs that JSON writes alike (a `Map`) are not the same.
+  const sharedOf = (key: readonly unknown[]) => [...shared].find((one) => same(one.key, key));
+  /** Not one of before a restart that is under way: it belongs to another account. */
+  const stateOf = (one: Shared | undefined) => (one?.restart === restarts ? one.state : undefined);
+
+  /** Follows a source with those who already do, or first. */
+  function join(key: readonly unknown[], start: StartOn, listener: Listener) {
+    const found = sharedOf(key);
+    const one: Shared = found ?? { key, listeners: new Set(), state: undefined, restart: restarts, lost: false, stop: undefined };
+    one.listeners.add(listener);
+    if (found) {
+      const state = stateOf(found);
+      if (state) tell(() => listener.onState(state));
+      if (found.lost && found.listeners.has(listener)) tell(() => listener.onLost());
+    } else {
+      shared.add(one);
+      const waiting: { change: Partial<Shared>; to: (listener: Listener) => void }[] = [];
+      let telling = false;
+      // One at a time: a listener may cause the next one, which the others must not get first.
+      const all = (change: Partial<Shared>, to: (listener: Listener) => void) => {
+        waiting.push({ change, to });
+        if (telling) return;
+        telling = true;
+        for (let next = waiting.shift(); next; next = waiting.shift()) {
+          const { change, to } = next;
+          Object.assign(one, change);
+          for (const each of [...one.listeners]) if (one.listeners.has(each)) tell(() => to(each));
+        }
+        telling = false;
+      };
+      const stop = follow<never>(
+        start,
+        (state) => all({ state, lost: false }, (each) => each.onState(state)),
+        () => all({ state: undefined, lost: false, restart: restarts }, (each) => each.onRestart()),
+        () => all({ lost: true }, (each) => each.onLost())
+      );
+      if (one.listeners.size > 0) one.stop = stop;
+      else stop(); // they all left at the first state, given at once
+    }
+    return () => {
+      if (!one.listeners.delete(listener) || one.listeners.size > 0) return;
+      shared.delete(one);
+      one.stop?.();
+    };
+  }
+
+  const sourceOf = (name: unknown, start: StartOn, input: unknown) => {
+    const queryKey = input === undefined ? [id, name] : [id, name, input]; // `null` is an input
+    return {
+      queryKey,
+      follow: (onState: Listener["onState"], onRestart: () => void, onLost: () => void) => join(queryKey, start, { onState, onRestart, onLost }),
+      current: () => stateOf(sharedOf(queryKey)),
+      restarts: () => restarts,
+    };
+  };
 
   let trees = 0;
   /** Any path of the client, whatever its procedures: they are only known by their types. */
@@ -497,6 +545,7 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
     close() {
       const all = [...follows];
       follows.clear();
+      shared.clear();
       for (const follow of all) follow.halt();
       disconnect();
     },

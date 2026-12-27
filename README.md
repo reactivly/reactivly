@@ -234,6 +234,12 @@ return error ? <p>{error.message}</p> : <Spinner />;
 The status tells the errors apart. `error`: the procedure answered with an error, from what it reads. `lost`: the
 subscription itself failed (connection, refusal by a middleware), maybe before any value, and starts again by itself.
 
+`select` takes the part of the value that the component uses. It renders again only when that part changes:
+
+```tsx
+const { value: count } = useLive(trpc.byLength.subscriptionOptions(min), { select: (posts) => posts.length });
+```
+
 The component does not change when the server starts sending [patches](#large-values-send-patches), and a
 subscription that ends starts again. Anywhere else, use your transport's client as usual. See the [examples](examples).
 
@@ -273,6 +279,9 @@ const posts = useLive(live.posts.subscribe());            // tRPC: the value is 
 const messages = useLive(live.messages.subscribe(roomId)); // with an input
 const messages = useLive(live.messages(roomId));           // oRPC
 ```
+
+Components that follow the same procedure with the same input share one subscription, without a provider: one that comes
+later has the value at once.
 
 After `feed.restart()`, every component is `loading` until its new value: nothing of the previous account stays.
 
@@ -500,7 +509,8 @@ createLiveClient({
 
 One live subscription as a store, for a UI framework without a binding here: `get()` returns the `LiveState`,
 `subscribe(listener)` calls `listener` after each change and returns the function that stops it. The server is only
-subscribed to while there is a listener. `source` and `retry` are those of `useLive`. With the source of a client, `restart()` also forgets the value kept while nobody listened.
+subscribed to while there is a listener. `source` and `retry` are those of `useLive`. With the source of a client, the subscription is shared with
+the other stores and components that follow the same one, and `restart()` also forgets the value kept while nobody listened.
 
 ### `liveOptions(procedure, input?)` — `@reactivly/core/client`
 
@@ -527,7 +537,8 @@ The state of a `live()` procedure, patches applied, with [`stale: true`](#create
 - `enabled: false` (or tRPC's `skipToken`) subscribes to nothing: `loading`.
 - `options.keepPrevious`: when the key changes, keeps the previous value with `refreshing: true` until the first new one, or an error.
 - `options.retry: { minDelay, maxDelay, when }`: as for `createLiveClient`, whose sources use its own. Meanwhile, the state is `lost`, with the last value.
-- Each component has its own subscription, even with the same key: to share one, call `useLive` in a parent.
+- `options.select(value)`: the part of the value to return as `value`. The component renders again when its content changes (compared as plain objects, lists and dates), or the rest of the state (`status`, `refreshing`, `stale`, `error`). It can be written in the component. It must be pure, and is not called without a value.
+- With a `createLiveClient`, components that follow the same procedure with the same input share one subscription, stopped with the last of them. Otherwise each component has its own, even with the same key: the key does not tell which client it comes from.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
 
 ### `useLiveState()` — `@reactivly/core/react`

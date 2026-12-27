@@ -71,6 +71,12 @@ function Sources() {
   // @ts-expect-error a query
   void lo.q;
 
+  // A part of the value.
+  expectTypeOf(useLive(lt.all.subscribe(), { select: (rows) => rows.length })).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lt.all.subscribe(), { keepPrevious: true })).toEqualTypeOf<LiveClientState<Row[]>>();
+  // @ts-expect-error not a property of the value
+  useLive(lt.all.subscribe(), { select: (rows) => rows.nope });
+
   // Read whatever the status, narrowed by it.
   const state = useLive(lt.all.subscribe());
   expectTypeOf(state.value).toEqualTypeOf<Row[] | undefined>();
