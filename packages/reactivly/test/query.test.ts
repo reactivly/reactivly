@@ -399,7 +399,7 @@ describe("createLiveQuery", () => {
     });
   });
 
-  // The pattern of the README for a result that changes without a notification.
+  // The pattern of docs/server.md for a result that changes without a notification.
   it("runs again at each tick of a signal, once for all its readers, while there are some", async () => {
     const [clock, setClock] = createSignal(0);
     const timer = setInterval(() => setClock((n) => n + 1), 30);

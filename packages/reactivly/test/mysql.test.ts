@@ -511,7 +511,7 @@ describe("createMysqlListener, triggers mode", () => {
       await Promise.all([reader.stop(), advance(50)]);
     }));
 
-  it("the query of the README gives up dead connections, and recovers", async () => {
+  it("the query of docs/sources.md gives up dead connections, and recovers", async () => {
     const network = await relay();
     const pool = mysql.createPool({ ...connection(), port: network.port, connectionLimit: 2 });
     try {
