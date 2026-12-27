@@ -1,17 +1,19 @@
 // One live subscription as a store: what the hooks of each UI framework build on.
 import {
   createLiveClient,
+  sourceFor,
   type AnyLiveUpdate,
   type LiveClientRetry,
   type LiveClientSource,
   type LiveClientState,
   type LiveProcedure,
+  type LiveTopic,
   type LiveValue,
 } from "./live-client.js";
 
 /**
- * A live procedure and its input: tRPC's `subscriptionOptions(input)`, or `liveOptions(procedure, input)`
- * for oRPC. Anything else can give a key, and a function that starts the subscription.
+ * A live procedure and its input: tRPC's `subscriptionOptions(input)`. Anything else can give a key, and
+ * a function that starts the subscription; for oRPC, use the `sources` of a `createLiveClient`.
  */
 export interface LiveSource<U extends AnyLiveUpdate> {
   /** Identifies the procedure and its input: another key is another subscription. */
@@ -44,9 +46,18 @@ export interface LiveStore<T> {
 
 /**
  * The state of one live subscription, patches applied, for a UI framework without a binding here.
- * `source` is a subscription of its own, or one of a client (`client.source(…)`). In React, use
+ * `source` is a subscription of its own, or a procedure of a client (`client.sources(…)`), shared by all the
+ * stores and components that follow the same procedure with the same input. In React, use
  * `useLive` from `@reactivly/core/react`.
  */
+export function createLiveStore<T>(
+  source: LiveTopic<undefined, T>,
+  options?: Omit<LiveStoreOptions<T>, "retry"> & { input?: undefined }
+): LiveStore<T>;
+export function createLiveStore<T, I>(
+  source: LiveTopic<I, T>,
+  options: Omit<LiveStoreOptions<T>, "retry"> & { input: NoInfer<I> }
+): LiveStore<T>;
 export function createLiveStore<T>(
   source: LiveClientSource<T>,
   options?: Omit<LiveStoreOptions<T>, "retry">
@@ -56,14 +67,18 @@ export function createLiveStore<U extends AnyLiveUpdate>(
   options?: LiveStoreOptions<LiveValue<U>>
 ): LiveStore<LiveValue<U>>;
 export function createLiveStore<T>(
-  source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
-  options: LiveStoreOptions<T> = {}
+  from: LiveTopic<never, T> | LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
+  options: LiveStoreOptions<T> & { input?: unknown } = {}
 ): LiveStore<T> {
-  const { follow, restarts } = "follow" in source ? source : own<T>(source, options.retry);
+  const source = sourceFor(from, options.input);
+  const { follow, current, restarts } = "follow" in source ? source : own<T>(source, options.retry);
   const listeners = new Set<() => void>();
-  let state: LiveClientState<T> = options.initial ?? loading;
+  // What others already follow, at once: it is more recent than the initial one.
+  const known = source.enabled === false ? undefined : current();
+  const already = known && known.status !== "loading" ? known : undefined;
+  let state: LiveClientState<T> = already ?? options.initial ?? loading;
   let restart = restarts(); // the one `state` was received after
-  let received = false; // or `state` is still the initial one
+  let received = already !== undefined; // or `state` is still the initial one
   let following = false; // true before `stop` is set: a source may give its first state at once
   let stop: (() => void) | undefined;
 
@@ -77,6 +92,7 @@ export function createLiveStore<T>(
     state = loading;
   };
   const onState = (next: LiveClientState<T>) => {
+    if (next === state) return; // taken from the others when this store was created
     // Loading again (listened to again, or with an initial value): what is shown stays meanwhile.
     if (next.status === "loading" && state.status !== "loading") return;
     // An error keeps the last value, also one received before the last stop. Not the initial one.

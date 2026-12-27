@@ -4,7 +4,7 @@ import type { TRPCClient } from "@trpc/client";
 import { initTRPC } from "@trpc/server";
 import { expect, expectTypeOf, it } from "vitest";
 import { live } from "../src/index.js";
-import { createLiveClient, type LiveClientSource, type LiveClientState } from "../src/client/index.js";
+import { createLiveClient, createLiveStore, type LiveClientSource, type LiveClientState } from "../src/client/index.js";
 import { useLive } from "../src/react/index.js";
 
 type Row = { id: number; at: string };
@@ -42,26 +42,45 @@ const lo = f.sources(({ o }) => o);
 
 // Checked by the compiler, never called.
 function Sources() {
-  expectTypeOf(useLive(lt.all.subscribe())).toEqualTypeOf<LiveClientState<Row[]>>();
-  expectTypeOf(useLive(lt.by.subscribe("x"))).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
-  expectTypeOf(useLive({ ...lt.by.subscribe("x"), enabled: false })).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
-  expectTypeOf(useLive(lt.sub.n.subscribe())).toEqualTypeOf<LiveClientState<number>>();
-  expectTypeOf(useLive(lo.all())).toEqualTypeOf<LiveClientState<Row[]>>();
-  expectTypeOf(useLive(lo.by("x"))).toEqualTypeOf<LiveClientState<number>>();
-  expectTypeOf(useLive(lo.sub.n())).toEqualTypeOf<LiveClientState<number>>();
-  lt.obj.subscribe({ kind: "a", ids: [1] });
-  lt.opt.subscribe();
-  lt.opt.subscribe("x");
+  expectTypeOf(useLive(lt.all.subscribe)).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(lt.by.subscribe, { input: "x" })).toEqualTypeOf<LiveClientState<{ input: string; rows: Row[] }>>();
+  expectTypeOf(useLive(lt.by.subscribe, { input: "x", enabled: false, keepPrevious: true })).toEqualTypeOf<
+    LiveClientState<{ input: string; rows: Row[] }>
+  >();
+  expectTypeOf(useLive(lt.sub.n.subscribe)).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lo.all)).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(lo.by, { input: "x" })).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lo.sub.n)).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(createLiveStore(lo.by, { input: "x" }).get()).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(createLiveStore(lt.all.subscribe).get()).toEqualTypeOf<LiveClientState<Row[]>>();
+  const maybe = "x" as string | undefined;
+  useLive(lt.obj.subscribe, { input: { kind: "a", ids: [1] } });
+  useLive(lt.opt.subscribe);
+  useLive(lt.opt.subscribe, { keepPrevious: true });
+  useLive(lt.opt.subscribe, { input: "x" });
+  useLive(lt.opt.subscribe, { input: maybe });
   // @ts-expect-error another kind
-  lt.obj.subscribe({ kind: "c", ids: [1] });
+  useLive(lt.obj.subscribe, { input: { kind: "c", ids: [1] } });
   // @ts-expect-error not an input of it
-  lt.obj.subscribe({ kind: "a", ids: [1], mor: "" });
+  useLive(lt.obj.subscribe, { input: { kind: "a", ids: [1], mor: "" } });
   // @ts-expect-error input missing
-  lt.by.subscribe();
+  useLive(lt.by.subscribe);
   // @ts-expect-error input missing
-  lo.by();
+  useLive(lo.by, { keepPrevious: true });
+  // @ts-expect-error input missing
+  createLiveStore(lo.by);
+  // @ts-expect-error it may be missing
+  useLive(lo.by, { input: maybe });
   // @ts-expect-error wrong input
-  lo.by(1);
+  useLive(lo.by, { input: 1 });
+  // @ts-expect-error it takes none
+  useLive(lt.all.subscribe, { input: 1 });
+  // @ts-expect-error a client has its own `retry`
+  useLive(lo.all, { retry: {} });
+  // @ts-expect-error not to be called
+  lo.all();
+  // @ts-expect-error a router
+  useLive(lo.sub);
   // @ts-expect-error not live
   void lt.bad;
   // @ts-expect-error not live
@@ -71,8 +90,15 @@ function Sources() {
   // @ts-expect-error a query
   void lo.q;
 
+  // A part of the value.
+  expectTypeOf(useLive(lt.all.subscribe, { select: (rows) => rows.length })).toEqualTypeOf<LiveClientState<number>>();
+  expectTypeOf(useLive(lt.all.subscribe, { keepPrevious: true })).toEqualTypeOf<LiveClientState<Row[]>>();
+  expectTypeOf(useLive(lt.by.subscribe, { input: "x", select: (value) => value.input })).toEqualTypeOf<LiveClientState<string>>();
+  // @ts-expect-error not a property of the value
+  useLive(lt.all.subscribe, { select: (rows) => rows.nope });
+
   // Read whatever the status, narrowed by it.
-  const state = useLive(lt.all.subscribe());
+  const state = useLive(lt.all.subscribe);
   expectTypeOf(state.value).toEqualTypeOf<Row[] | undefined>();
   expectTypeOf(state.error?.message).toEqualTypeOf<string | undefined>();
   const { status, value } = state;

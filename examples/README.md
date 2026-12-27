@@ -6,7 +6,7 @@ The same server state, served by two RPC libraries, each over **WebSocket and SS
 |---|---|
 | [`shared`](shared) | The state, written with Solid primitives only: a global counter, a watched file, a Postgres table, and a per-client session (user, filtered posts) kept by `createSessions`. Also a throwaway Postgres for development, and the session-cookie helpers. |
 | [`trpc`](trpc) | tRPC v11 + React (`@trpc/tanstack-react-query`). WebSocket (`wsLink`) or SSE (`httpSubscriptionLink`, mutations over `httpBatchLink`). |
-| [`orpc`](orpc) | oRPC + React (`@orpc/tanstack-query`, `useLive`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`). |
+| [`orpc`](orpc) | oRPC + React (`createLiveClient`, `useLive`). WebSocket (`@orpc/client/websocket`) or SSE (`@orpc/client/fetch`), mutations over HTTP (`@orpc/tanstack-query`). |
 
 The routers only differ by their RPC library's API: every live procedure is `live(…)`.
 Each server listens on one port for both transports; the page picks one with `?transport=ws` (default) or

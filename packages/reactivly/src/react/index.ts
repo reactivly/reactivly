@@ -1,5 +1,5 @@
 // `@reactivly/core/react`: React bindings for what `live()` emits. Only types come from the core.
-import { useReducer, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
   applyLiveUpdate,
   createLiveStore,
@@ -9,15 +9,24 @@ import {
   type LiveClientState,
   type LiveSource,
   type LiveStore,
+  type LiveTopic,
   type LiveValue,
 } from "../client/index.js";
+import { sourceFor } from "../client/live-client.js";
+import { same } from "../client/same.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
-export { liveOptions } from "../client/index.js";
-export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveValue } from "../client/index.js";
+export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveTopic, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
-export interface UseLiveOptions {
+export interface UseLiveOptions<T = unknown, S = T> {
+  /** `false` subscribes to nothing: the state is `loading`. */
+  enabled?: boolean;
+  /**
+   * The part of the value that the component uses: `value` is what it returns, and the component
+   * renders again only when its content changes, or the rest of the state. A pure function.
+   */
+  select?: (value: T) => S;
   /**
    * When the key changes, keeps the previous value, `refreshing`, until the first one of the new
    * subscription. By default, the state is `loading` again.
@@ -52,21 +61,42 @@ const hashKey = (key: readonly unknown[]) =>
  * `stale`: its value may be out of date.
  *
  * ```tsx
- * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
- *
- * const posts = useLive(liveOptions(orpc.posts));          // oRPC
- *
  * // On the connection of a `createLiveClient`, which decides when to start again:
  * const live = feed.sources(({ api }) => api); // once, next to the client
- * const posts = useLive(live.posts.subscribe());
+ * const posts = useLive(live.posts.subscribe); // tRPC
+ * const posts = useLive(live.posts);           // oRPC
+ * const messages = useLive(live.messages, { input: roomId });
+ *
+ * // With the TanStack Query utils of tRPC:
+ * const posts = useLive(trpc.posts.subscriptionOptions());
+ *
+ * // Renders again only when the count changes:
+ * const { value: count } = useLive(live.posts, { select: (posts) => posts.length });
  * ```
+ *
+ * On the connection of a `createLiveClient`, the components that follow the same procedure with the
+ * same input share one subscription. Otherwise, each has its own.
  */
-export function useLive<T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions, "retry">): LiveClientState<T>;
-export function useLive<U extends AnyLiveUpdate>(source: LiveSource<U>, options?: UseLiveOptions): LiveClientState<LiveValue<U>>;
-export function useLive<T>(
-  source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
-  options: UseLiveOptions = {}
-): LiveClientState<T> {
+export function useLive<T, S = T>(
+  procedure: LiveTopic<undefined, T>,
+  options?: Omit<UseLiveOptions<T, S>, "retry"> & { input?: undefined }
+): LiveClientState<S>;
+export function useLive<T, I, S = T>(
+  procedure: LiveTopic<I, T>,
+  options: Omit<UseLiveOptions<T, S>, "retry"> & { input: NoInfer<I> }
+): LiveClientState<S>;
+export function useLive<T, S = T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions<T, S>, "retry">): LiveClientState<S>;
+export function useLive<U extends AnyLiveUpdate, S = LiveValue<U>>(
+  source: LiveSource<U>,
+  options?: UseLiveOptions<LiveValue<U>, S>
+): LiveClientState<S>;
+export function useLive<T, S>(
+  from: LiveTopic<never, T> | LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
+  options: UseLiveOptions<T, S> & { input?: unknown } = {}
+): LiveClientState<S> {
+  const given = sourceFor(from, options.input);
+  // Copied only when nothing is followed: a copy loses the methods of a class.
+  const source = options.enabled === false ? { ...given, enabled: false } : given;
   const id = source.enabled === false ? undefined : hashKey(source.queryKey);
   const create = (initial?: LiveClientState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
@@ -84,7 +114,34 @@ export function useLive<T>(
     current = create(previous ? { status: "ready", value: last.value as T, refreshing: true } : undefined);
     keep(current);
   }
-  return useSyncExternalStore(current.store.subscribe, current.store.get, () => loading);
+  const { store } = current;
+  const { select } = options;
+  const shown = useRef<LiveClientState<S>>(undefined);
+  const get = useMemo(() => {
+    if (!select) return store.get as unknown as () => LiveClientState<S>;
+    let from: LiveClientState<T> | undefined;
+    let last: LiveClientState<S> | undefined;
+    return () => {
+      const state = store.get();
+      if (last && from === state) return last;
+      const next = selected(state, select, last ?? shown.current);
+      from = state;
+      return (last = next);
+    };
+  }, [store, select]);
+  const state = useSyncExternalStore(store.subscribe, get, () => loading);
+  // For a `select` written in the component, which is a new one at each render.
+  useEffect(() => void (shown.current = state), [state]);
+  return state;
+}
+
+/** `state` with a part of its value. What has the same content as `last` keeps its reference. */
+function selected<T, S>(state: LiveClientState<T>, select: (value: T) => S, last: LiveClientState<S> | undefined) {
+  if (state.status === "loading" || !("value" in state)) return state as LiveClientState<S>;
+  let value = select(state.value as T);
+  if (last && "value" in last && same(last.value, value)) value = last.value as S;
+  const next = { ...state, value } as LiveClientState<S>;
+  return last && same(last, next) ? last : next;
 }
 
 /**
