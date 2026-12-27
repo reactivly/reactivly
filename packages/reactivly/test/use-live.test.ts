@@ -388,6 +388,29 @@ describe("with the source of a client", () => {
     expect(s.open()).toEqual([]);
   });
 
+  it("a source can be an instance of a class, enabled or not", () => {
+    const p = procedure<string>();
+    class Source {
+      queryKey = ["class"];
+      subscribe(on: On<LiveUpdate<string>>) {
+        return p.source().subscribe(on);
+      }
+    }
+    const source = new Source();
+    const states: LiveClientState<string>[] = [];
+    function Component({ enabled }: { enabled: boolean }) {
+      states.push(useLive(source, { enabled }));
+      return null;
+    }
+    const root = createRoot(dom.createElement("div"));
+    roots.push(root);
+    act(() => root.render(createElement(Component, { enabled: false })));
+    expect(p.subs).toHaveLength(0);
+    act(() => root.render(createElement(Component, { enabled: true })));
+    act(() => p.last().on.onData(ready("one")));
+    expect(states.at(-1)).toEqual(ready("one"));
+  });
+
   it("enabled: false subscribes to nothing", () => {
     const s = setup();
     const hook = mountSource({ ...s.source(), enabled: false });

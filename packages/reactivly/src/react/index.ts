@@ -94,15 +94,16 @@ export function useLive<T, S>(
   from: LiveTopic<never, T> | LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
   options: UseLiveOptions<T, S> & { input?: unknown } = {}
 ): LiveClientState<S> {
-  const source = sourceFor(from, options.input);
-  const enabled = options.enabled !== false && source.enabled !== false;
-  const id = enabled ? hashKey(source.queryKey) : undefined;
+  const given = sourceFor(from, options.input);
+  // Copied only when nothing is followed: a copy loses the methods of a class.
+  const source = options.enabled === false ? { ...given, enabled: false } : given;
+  const id = source.enabled === false ? undefined : hashKey(source.queryKey);
   const create = (initial?: LiveClientState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
     store:
       "follow" in source
-        ? createLiveStore({ ...source, enabled }, { initial })
-        : (createLiveStore({ ...source, enabled }, { retry: options.retry, initial }) as LiveStore<T>),
+        ? createLiveStore(source, { initial })
+        : (createLiveStore(source, { retry: options.retry, initial }) as LiveStore<T>),
   });
   const [kept, keep] = useState(() => create());
   let current = kept;
