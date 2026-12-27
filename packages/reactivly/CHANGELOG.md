@@ -1,5 +1,21 @@
 # @reactivly/core
 
+## 0.12.0
+
+### Minor Changes
+
+- bfe6629: **Breaking:** the procedures of `sources` are no longer called: the input goes in the options of `useLive` and
+  `createLiveStore`. `useLive(live.posts.subscribe, { input })` replaces `useLive(live.posts.subscribe(input))` with tRPC, and
+  `useLive(live.posts, { input })` replaces `useLive(live.posts(input))` with oRPC.
+- bfe6629: **Breaking:** `liveOptions` is gone. With oRPC, `createLiveClient({ connect: () => client }).sources((api) => api)` gives every
+  live procedure of the client, once for the application: `useLive(live.posts, { input })` replaces
+  `useLive(liveOptions(orpc.posts, input))`, and components share their subscriptions.
+- d27eba4: With a `createLiveClient`, the components and stores that follow the same procedure with the same input share one
+  subscription. One that comes later has the value at once, without `loading`.
+- bfe6629: `enabled` is an option of `useLive`, next to `keepPrevious` and `select`: `useLive(live.posts, { input, enabled: open })`.
+- d27eba4: `useLive(source, { select })` returns a part of the value, and renders again only when that part changes, or the rest of
+  the state (`status`, `refreshing`, `stale`, `error`): `useLive(live.posts, { select: (posts) => posts.length })`.
+
 ## 0.11.0
 
 ### Minor Changes
