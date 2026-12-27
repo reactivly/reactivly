@@ -464,17 +464,20 @@ export function createLiveClient<C>(options: LiveClientOptions<C>): LiveClient<C
       if (found.lost && found.listeners.has(listener)) tell(() => listener.onLost());
     } else {
       shared.add(one);
-      const waiting: { change: Partial<Shared>; to: (listener: Listener) => void }[] = [];
+      const waiting: { change: Partial<Shared>; to: (listener: Listener) => void; restart: number }[] = [];
       let telling = false;
       // One at a time: a listener may cause the next one, which the others must not get first.
       const all = (change: Partial<Shared>, to: (listener: Listener) => void) => {
-        waiting.push({ change, to });
+        waiting.push({ change, to, restart: restarts });
         if (telling) return;
         telling = true;
         for (let next = waiting.shift(); next; next = waiting.shift()) {
-          const { change, to } = next;
+          const { change, to, restart } = next;
+          // A listener may also restart or close the client: what is from before goes to nobody else.
+          const valid = () => restart === restarts && shared.has(one);
+          if (!valid()) continue;
           Object.assign(one, change);
-          for (const each of [...one.listeners]) if (one.listeners.has(each)) tell(() => to(each));
+          for (const each of [...one.listeners]) if (valid() && one.listeners.has(each)) tell(() => to(each));
         }
         telling = false;
       };

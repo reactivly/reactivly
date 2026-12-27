@@ -520,6 +520,28 @@ describe("one subscription for the same source", () => {
     expect(s.open()).toBe(0);
   });
 
+  it.each(["restart", "close"] as const)("%s() from a listener: the others get nothing from before", (action) => {
+    const s = setup();
+    const got: unknown[] = [];
+    const first = createLiveStore(s.source());
+    const comes = createLiveStore(s.source());
+    first.subscribe(() => {
+      if (first.get().value !== "ann") return;
+      s.last().on.onData(ready("ann again")); // waits for its turn
+      s.client[action]();
+      const stop = comes.subscribe(() => stop()); // would leave at the late value, and keep it
+    });
+    s.source().follow((state) => got.push(state.value ?? state.status), () => got.push("restart"), () => {});
+    const other = createLiveStore(s.source());
+    other.subscribe(() => {});
+    s.last().on.onData(ready("ann"));
+    expect(got).toEqual(action === "restart" ? ["restart"] : []);
+    expect([other.get(), comes.get()]).toEqual([{ status: "loading" }, { status: "loading" }]);
+    if (action === "close") return;
+    s.last().on.onData(ready("bob"));
+    expect([got.at(-1), first.get(), other.get()]).toEqual(["bob", ready("bob"), ready("bob")]);
+  });
+
   it("after close(), following again opens a new subscription", () => {
     const s = setup();
     const old = createLiveStore(s.source()).subscribe(() => {});

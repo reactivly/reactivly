@@ -281,7 +281,7 @@ const messages = useLive(live.messages(roomId));           // oRPC
 ```
 
 Components that follow the same procedure with the same input share one subscription, without a provider: one that comes
-later has the value at once.
+later has the value at once. The value and the input are common to them: do not modify them in place.
 
 After `feed.restart()`, every component is `loading` until its new value: nothing of the previous account stays.
 
