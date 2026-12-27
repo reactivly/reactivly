@@ -1,8 +1,8 @@
-import { liveOptions, useLive } from "@reactivly/core/react";
+import { useLive } from "@reactivly/core/react";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Live } from "./Live.tsx";
-import { orpc, transport } from "./orpc.ts";
+import { live, orpc, transport } from "./orpc.ts";
 
 export function App() {
   return (
@@ -27,7 +27,7 @@ export function App() {
 }
 
 function Counter() {
-  const counter = useLive(liveOptions(orpc.counter));
+  const counter = useLive(live.counter);
   const increment = useMutation(orpc.increment.mutationOptions());
   return (
     <section>
@@ -39,7 +39,7 @@ function Counter() {
 }
 
 function File() {
-  const file = useLive(liveOptions(orpc.file));
+  const file = useLive(live.file);
   return (
     <section>
       <h2>examples/shared/data.txt</h2>
@@ -49,7 +49,7 @@ function File() {
 }
 
 function User() {
-  const user = useLive(liveOptions(orpc.user));
+  const user = useLive(live.user);
   const login = useMutation(orpc.login.mutationOptions());
   const logout = useMutation(orpc.logout.mutationOptions());
   const name = useRef<HTMLInputElement>(null);
@@ -81,8 +81,8 @@ function User() {
 
 function Posts() {
   // Sent as patches: useLive applies them, nothing changes here.
-  const posts = useLive(liveOptions(orpc.posts));
-  const count = useLive(liveOptions(orpc.itemCount));
+  const posts = useLive(live.posts);
+  const count = useLive(live.itemCount);
   const setMinLength = useMutation(orpc.setMinLength.mutationOptions());
   const addPost = useMutation(orpc.addPost.mutationOptions());
   const deletePost = useMutation(orpc.deletePost.mutationOptions());

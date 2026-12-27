@@ -9,16 +9,19 @@ import {
   type LiveClientState,
   type LiveSource,
   type LiveStore,
+  type LiveTopic,
   type LiveValue,
 } from "../client/index.js";
+import { sourceFor } from "../client/live-client.js";
 import { same } from "../client/same.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
-export { liveOptions } from "../client/index.js";
-export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveValue } from "../client/index.js";
+export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveTopic, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
 export interface UseLiveOptions<T = unknown, S = T> {
+  /** `false` subscribes to nothing: the state is `loading`. */
+  enabled?: boolean;
   /**
    * The part of the value that the component uses: `value` is what it returns, and the component
    * renders again only when its content changes, or the rest of the state. A pure function.
@@ -58,37 +61,48 @@ const hashKey = (key: readonly unknown[]) =>
  * `stale`: its value may be out of date.
  *
  * ```tsx
- * const posts = useLive(trpc.posts.subscriptionOptions()); // tRPC: LiveState<Post[]>
- *
- * const posts = useLive(liveOptions(orpc.posts));          // oRPC
- *
  * // On the connection of a `createLiveClient`, which decides when to start again:
  * const live = feed.sources(({ api }) => api); // once, next to the client
- * const posts = useLive(live.posts.subscribe());
+ * const posts = useLive(live.posts.subscribe); // tRPC
+ * const posts = useLive(live.posts);           // oRPC
+ * const messages = useLive(live.messages, { input: roomId });
+ *
+ * // With the TanStack Query utils of tRPC:
+ * const posts = useLive(trpc.posts.subscriptionOptions());
  *
  * // Renders again only when the count changes:
- * const { value: count } = useLive(live.posts.subscribe(), { select: (posts) => posts.length });
+ * const { value: count } = useLive(live.posts, { select: (posts) => posts.length });
  * ```
  *
  * On the connection of a `createLiveClient`, the components that follow the same procedure with the
  * same input share one subscription. Otherwise, each has its own.
  */
+export function useLive<T, S = T>(
+  procedure: LiveTopic<undefined, T>,
+  options?: Omit<UseLiveOptions<T, S>, "retry"> & { input?: undefined }
+): LiveClientState<S>;
+export function useLive<T, I, S = T>(
+  procedure: LiveTopic<I, T>,
+  options: Omit<UseLiveOptions<T, S>, "retry"> & { input: NoInfer<I> }
+): LiveClientState<S>;
 export function useLive<T, S = T>(source: LiveClientSource<T>, options?: Omit<UseLiveOptions<T, S>, "retry">): LiveClientState<S>;
 export function useLive<U extends AnyLiveUpdate, S = LiveValue<U>>(
   source: LiveSource<U>,
   options?: UseLiveOptions<LiveValue<U>, S>
 ): LiveClientState<S>;
 export function useLive<T, S>(
-  source: LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
-  options: UseLiveOptions<T, S> = {}
+  from: LiveTopic<never, T> | LiveClientSource<T> | LiveSource<AnyLiveUpdate>,
+  options: UseLiveOptions<T, S> & { input?: unknown } = {}
 ): LiveClientState<S> {
-  const id = source.enabled === false ? undefined : hashKey(source.queryKey);
+  const source = sourceFor(from, options.input);
+  const enabled = options.enabled !== false && source.enabled !== false;
+  const id = enabled ? hashKey(source.queryKey) : undefined;
   const create = (initial?: LiveClientState<T>): { id: string | undefined; store: LiveStore<T> } => ({
     id,
     store:
       "follow" in source
-        ? createLiveStore(source, { initial })
-        : (createLiveStore(source, { retry: options.retry, initial }) as LiveStore<T>),
+        ? createLiveStore({ ...source, enabled }, { initial })
+        : (createLiveStore({ ...source, enabled }, { retry: options.retry, initial }) as LiveStore<T>),
   });
   const [kept, keep] = useState(() => create());
   let current = kept;

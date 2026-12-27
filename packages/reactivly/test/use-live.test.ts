@@ -367,6 +367,27 @@ describe("with the source of a client", () => {
     expect(calls).toEqual([{ status: "loading" }]);
   });
 
+  it("enabled, in the options: follows only while neither says false", () => {
+    const s = setup();
+    const states: LiveClientState<string>[] = [];
+    function Component(props: { options: boolean; source: boolean }) {
+      states.push(useLive({ ...s.source(), enabled: props.source }, { enabled: props.options }));
+      return null;
+    }
+    const root = createRoot(dom.createElement("div"));
+    roots.push(root);
+    const render = (options: boolean, source: boolean) => act(() => root.render(createElement(Component, { options, source })));
+    render(false, true);
+    render(true, false);
+    expect(s.subs).toHaveLength(0);
+    render(true, true);
+    act(() => s.last().on.onData(ready("one")));
+    expect(states.at(-1)).toEqual(ready("one"));
+    render(false, true);
+    expect(states.at(-1)).toEqual({ status: "loading" });
+    expect(s.open()).toEqual([]);
+  });
+
   it("enabled: false subscribes to nothing", () => {
     const s = setup();
     const hook = mountSource({ ...s.source(), enabled: false });
@@ -632,7 +653,7 @@ describe("sources()", () => {
   it("calls the procedure at its path, with its input, only once followed", async () => {
     const api = connection();
     const live = createLiveClient({ connect: () => ({ api }) }).sources((c) => c.api);
-    const store = createLiveStore(live.chat.room("a"));
+    const store = createLiveStore(live.chat.room, { input: "a" });
     expect(api.calls).toEqual([]);
     const stop = store.subscribe(() => {});
     expect(api.calls).toEqual([["chat", "a", "function"]]);
@@ -642,22 +663,39 @@ describe("sources()", () => {
   });
 
   it("the same path and input are the same subscription; another client, tree or input is not", () => {
-    const client = createLiveClient({ connect: connection });
+    const calls: string[] = [];
+    const connect = () => ({ chat: { room: (input: string, on: On<LiveUpdate<string>>) => (calls.push(input), on.onData(ready(input)), { unsubscribe() {} }) } });
+    const client = createLiveClient({ connect });
     const live = client.sources((c) => c);
-    const key = (source: { queryKey: readonly unknown[] }) => JSON.stringify(source.queryKey);
-    expect(key(live.chat.room("a"))).toBe(key(live.chat.room("a")));
-    const others = [
-      live.chat.room("b"),
-      client.sources((c) => c).chat.room("a"),
-      createLiveClient({ connect: connection }).sources((c) => c).chat.room("a"),
-      client.source("chat.room", (c) => c.chat.room, "a"),
-    ];
-    expect(new Set([live.chat.room("a"), ...others].map(key)).size).toBe(5);
+    const follow = (topic: typeof live.chat.room, input: string) => createLiveStore(topic, { input }).subscribe(() => {});
+    follow(live.chat.room, "a");
+    follow(live.chat.room, "a");
+    expect(calls).toEqual(["a"]);
+    follow(live.chat.room, "b");
+    follow(client.sources((c) => c).chat.room, "a");
+    follow(createLiveClient({ connect }).sources((c) => c).chat.room, "a");
+    createLiveStore(client.source("chat.room", (c) => c.chat.room, "a")).subscribe(() => {});
+    expect(calls).toEqual(["a", "b", "a", "a", "a"]);
+  });
+
+  it("useLive: the input is in the options, and another one is another subscription", () => {
+    const live = createLiveClient({ connect: connection }).sources((c) => c);
+    const states: LiveClientState<string>[] = [];
+    function Component({ input }: { input: string }) {
+      states.push(useLive(live.chat.room, { input }));
+      return null;
+    }
+    const root = createRoot(dom.createElement("div"));
+    roots.push(root);
+    act(() => root.render(createElement(Component, { input: "a" })));
+    expect(states.at(-1)).toEqual(ready("a"));
+    act(() => root.render(createElement(Component, { input: "b" })));
+    expect(states.at(-1)).toEqual(ready("b"));
   });
 
   it("a path that is not there: the state is lost, and says so", () => {
     const live = createLiveClient({ connect: () => ({}) as ReturnType<typeof connection> }).sources((c) => c);
-    const store = createLiveStore(live.chat.room("a"));
+    const store = createLiveStore(live.chat.room, { input: "a" });
     const stop = store.subscribe(() => {});
     expect(store.get()).toMatchObject({ status: "lost", error: { message: expect.stringMatching(/undefined/) } });
     stop();

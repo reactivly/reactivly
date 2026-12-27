@@ -254,8 +254,8 @@ describe("source()", () => {
   it("over tRPC, with sources(): the same", async () => {
     const s = await setupTrpc();
     const live = s.client.sources(({ api }) => api);
-    const rows = listened(createLiveStore(live.rows.subscribe()));
-    const me = listened(createLiveStore(live.me.subscribe()));
+    const rows = listened(createLiveStore(live.rows.subscribe));
+    const me = listened(createLiveStore(live.me.subscribe));
     await until(() => rows.last().status === "ready" && me.last().value === "ann", "first values");
     s.setRows((r) => [...r, { id: 2, name: "b" }]);
     await until(() => rows.last().value?.length === 2, "the patch");
@@ -296,7 +296,7 @@ describe("source()", () => {
     expect(store.last().value).toEqual([]);
     setRows((x) => [...x, { id: 2, name: "b" }, { id: 3, name: "c" }]);
     await until(() => store.last().value?.length === 2, "the rows");
-    const all = listened(createLiveStore(client.sources(({ api }) => api).from(1)));
+    const all = listened(createLiveStore(client.sources(({ api }) => api).from, { input: 1 }));
     await until(() => all.last().value?.length === 3, "the rows of sources()");
     all.stop();
     store.stop();
