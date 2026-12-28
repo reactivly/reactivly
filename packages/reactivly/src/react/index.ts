@@ -149,7 +149,8 @@ export function useLive<T, S>(
  * });
  * ```
  *
- * Another `input` is another list: it starts again from its first page.
+ * Another `input` is another list: it starts again from its first page. `cursor` and `pageSize` are read when a
+ * list starts: changing them alone does nothing.
  */
 export function useLiveInfinite<I extends LiveRange, Row>(
   procedure: LiveTopic<I, Row[]>,

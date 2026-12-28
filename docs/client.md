@@ -226,9 +226,10 @@ a row inserted or deleted anywhere makes no gap and no duplicate.
 - `options.input`: the rest of the input, if any (`{ room }`). Another content is another list, from its first page.
 - `options.cursor(row)`: what the list is sorted by. It must be unique, and never change for a row: for dates, which can be equal, sort by date then id, with a cursor that holds both. A ranking by score has no such cursor: follow it with `useLive` and a `limit`.
 - `options.pageSize`: the limit of the query, the same number. A larger one never finds a full page, and `hasMore` stays `false`.
+- `cursor` and `pageSize` are read when the list starts: changing them alone does nothing.
 - **No limit with `after`**: it would drop the rows at the end of the page, and make a gap.
 - `items`: the rows of all the pages. `hasMore`: there may be more below. `loadingMore`: the next page is on its way. `loadMore()` does nothing meanwhile, nor at the end: it can be called at each scroll.
-- `status`: `loading` until the first page. Then `error` or `lost` as soon as one page is, with `error`, and `items` kept. `stale`: a page is interrupted.
+- `status`: `loading` until the first page. Then `error` or `lost` as soon as one page is, with `error`, and `items` kept. `stale`: rows may be out of date or missing, while a page is interrupted, or catches up with many new rows at once.
 - After `restart()` of the client, the list starts again from its first page.
 
 **What it costs.** One subscription per page, all followed until the component is gone: a write runs the query of each page open, and only
@@ -251,6 +252,9 @@ const shown = items.slice(fresh.length);
 
 {fresh.length > 0 && <button onClick={() => setTop(newest)}>{fresh.length} new</button>}
 ```
+
+With an `input` that changes, give the component a key, `<Feed key={room} room={room} />`: `top` belongs to one list, and would hide
+rows of the next one.
 
 ### Without React
 

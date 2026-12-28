@@ -147,6 +147,9 @@ describe("createLiveInfiniteStore", () => {
     await until(() => f.items().length === 7 && f.exact(), "7 rows");
     await until(() => s.open.size === 1, "one subscription");
     expect(f.states.every((state) => state.items.some((row) => row.id === 10))).toBe(true);
+    // Until the closed page answers, the new rows are known to be missing.
+    expect(f.states.some((state) => state.stale)).toBe(true);
+    expect(f.store.get().stale).toBe(false);
     f.store.loadMore();
     await until(() => !f.store.get().loadingMore && !f.store.get().hasMore, "the end");
     expect(f.items()).toHaveLength(7);
@@ -186,6 +189,62 @@ describe("createLiveInfiniteStore", () => {
     await until(() => f.items().length === 10 && f.store.get().status === "ready", "both pages");
     expect(f.exact()).toBe(true);
     expect(f.states.every((state) => state.items.length >= 5)).toBe(true);
+  });
+
+  it("a full page refused when it is closed: its rows are stale until it is back", async () => {
+    const s = setup(30, 5, () => 250);
+    const f = follow(s);
+    await until(() => s.inputs.length === 1, "the first page asked for");
+    s.fail.next = true;
+    await until(() => f.states.some((state) => state.status === "lost"), "the refusal");
+    expect(f.states.find((state) => state.status === "lost")).toMatchObject({ stale: true, items: s.rows().slice(0, 5) });
+    await until(() => f.store.get().status === "ready" && !f.store.get().stale, "the page");
+    expect(f.exact()).toBe(true);
+  });
+
+  it("without a failure, loading pages never makes the list stale", async () => {
+    const s = setup();
+    const f = follow(s);
+    await until(() => f.items().length === 5, "5 rows");
+    await f.more(10);
+    await f.more(15);
+    expect(f.states.some((state) => state.stale)).toBe(false);
+  });
+
+  it("rows that are not objects, 0 included", async () => {
+    const [rows, setRows] = createSignal([1, 0]);
+    const serve = live(({ input: { after, before } }: { input: Omit<Input, "room">; signal?: AbortSignal }) => {
+      const range = rows().filter((row) => (after === undefined || row - 100 >= after) && (before === undefined || row - 100 < before));
+      return after === undefined ? range.slice(0, 3) : range;
+    });
+    const client = createLiveClient({ connect: () => (input: Omit<Input, "room">, on: LiveSubscriber<number[]>) => serve({ input, signal: on.signal }) });
+    cleanups.push(() => client.close());
+    const topic = client.sources((feed) => ({ feed })).feed as unknown as LiveTopic<Omit<Input, "room">, number[]>;
+    const store = createLiveInfiniteStore(topic, { cursor: (row) => row - 100, pageSize: 3 });
+    cleanups.push(store.subscribe(() => {}));
+    await until(() => store.get().items.length === 2, "2 rows");
+    setRows([5, 4, 3, 1, 0]);
+    await until(() => store.get().items.length === 5, "5 rows");
+    expect(store.get().items).toEqual([5, 4, 3, 1, 0]);
+  });
+
+  it("the last listener leaves while a page opens: the page is not followed", async () => {
+    let calls = 0;
+    const feed = (input: Input, on: LiveSubscriber<Row[]>) => {
+      calls++;
+      if (input.before !== undefined) throw new Error("refused at once");
+      return live(() => many(5))({ signal: on.signal });
+    };
+    const client = createLiveClient({ connect: () => ({ feed }), retry: { minDelay: 5, maxDelay: 5 } });
+    cleanups.push(() => client.close());
+    const topic = client.sources((api) => api).feed as unknown as LiveTopic<Input, Row[]>;
+    const store = createLiveInfiniteStore(topic, { input: { room: "a" }, cursor: (row) => row.id, pageSize: 5 });
+    const stop = store.subscribe(() => store.get().status === "lost" && stop());
+    await until(() => calls === 2 && store.get().hasMore, "a closed page");
+    store.loadMore();
+    expect(calls).toBe(3);
+    await tick(60);
+    expect(calls).toBe(3); // not tried again
   });
 
   it("restart(): forgets the rows and the cursors", async () => {
