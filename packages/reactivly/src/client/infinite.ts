@@ -1,6 +1,7 @@
 // A long list followed page by page: one live subscription per page, one list for the UI.
 import type { LiveError } from "../core/protocol.js";
 import type { LiveClientState, LiveTopic } from "./live-client.js";
+import { same } from "./same.js";
 import { createLiveStore, type LiveStore } from "./store.js";
 
 /**
@@ -64,9 +65,9 @@ export const loadingInfinite: LiveInfiniteState<never> = {
 };
 
 /**
- * Follows a list page by page. Only the last page has a limit. When the next one is asked for, it is closed:
- * it then follows every row down to the last one it had. The pages touch and never overlap, so a row
- * inserted or deleted anywhere makes no gap and no duplicate. In React, use `useLiveInfinite`.
+ * Follows a list page by page. A page has a limit until it is full. It is then closed: it follows every
+ * row down to the last one it had, so a new row at the top pushes none out. The pages touch and never
+ * overlap: a row inserted or deleted anywhere makes no gap and no duplicate. In React, use `useLiveInfinite`.
  */
 export function createLiveInfiniteStore<I extends LiveRange, Row>(
   procedure: LiveTopic<I, Row[]>,
@@ -99,7 +100,7 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
       status: failed?.status ?? (pages[0]!.rows ? "ready" : "loading"),
       ...(failed?.error && { error: failed.error }),
       stale: states.some((one) => one.stale === true),
-      hasMore: last.rows !== undefined && last.rows.length >= pageSize,
+      hasMore: last.range.after !== undefined,
       loadingMore: pages.length > 1 && last.rows === undefined && states.at(-1)!.status === "loading",
     };
   };
@@ -120,7 +121,20 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
   };
   const receive = (page: Page<Row>) => {
     const { value } = page.store.get();
-    if (value) page.rows = value;
+    if (!value) return;
+    const shown = page.rows;
+    const before = shown?.at(-1);
+    page.rows = value;
+    if (page.range.after !== undefined || value.length < pageSize) return;
+    // Full: closed at its last row, or at the one it had if several new rows have just pushed it out.
+    const end = cursor(value.at(-1)!);
+    const had = before && cursor(before);
+    const pushed = had !== undefined && !value.some((row) => same(cursor(row), had));
+    // The rows shown stay until those of the closed page.
+    const closed = createPage({ ...page.range, after: pushed ? had : end }, pushed ? shown : value);
+    pages = pages.map((one) => (one === page ? closed : one));
+    start(closed);
+    stop(page);
   };
   const start = (page: Page<Row>) => {
     page.stop = page.store.subscribe(() => {
@@ -131,7 +145,8 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
       } else receive(page);
       update();
     });
-    receive(page); // others may follow it already
+    if (pages.includes(page)) receive(page); // others may follow it already
+    if (!pages.includes(page)) stop(page); // closed at once
   };
   const stop = (page: Page<Row>) => {
     page.stop?.();
@@ -154,16 +169,10 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
     },
     loadMore() {
       const last = pages.at(-1)!;
-      if (listeners.size === 0 || !last.rows || last.rows.length < pageSize || forgotten(last)) return;
-      const end = cursor(last.rows.at(-1)!);
-      // The rows shown stay as they are until those of the closed page: the open one would go on
-      // following rows that now belong to the next one.
-      const closed = createPage({ ...last.range, after: end }, last.rows);
-      const next = createPage({ before: end });
-      pages = [...pages.slice(0, -1), closed, next];
-      start(closed);
-      if (pages.includes(next)) start(next);
-      stop(last);
+      if (listeners.size === 0 || last.range.after === undefined || forgotten(last)) return;
+      const next = createPage({ before: last.range.after });
+      pages = [...pages, next];
+      start(next);
       update();
     },
   };

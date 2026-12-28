@@ -121,6 +121,37 @@ describe("createLiveInfiniteStore", () => {
     expect(f.states.every((state) => sorted(state.items))).toBe(true);
   });
 
+  it("new rows before any scroll: none is pushed out", async () => {
+    const s = setup();
+    const f = follow(s);
+    await until(() => f.items().length === 5, "5 rows");
+    f.states.length = 0;
+    // At once, before the page is closed on the server, then later.
+    s.setRows((rows) => [{ id: 1001, name: "new" }, ...rows]);
+    await until(() => f.items().length === 6 && f.exact(), "6 rows");
+    s.setRows((rows) => [{ id: 1003, name: "new" }, { id: 1002, name: "new" }, ...rows]);
+    await until(() => f.items().length === 8 && f.exact(), "8 rows");
+    expect(f.states.every((state) => state.items.some((row) => row.id === 260))).toBe(true);
+    await until(() => s.open.size === 1, "one subscription");
+    await f.more(13);
+    expect(f.exact()).toBe(true);
+  });
+
+  it("a short list that fills up at once: none is lost", async () => {
+    const s = setup(3);
+    const f = follow(s);
+    await until(() => f.items().length === 3, "3 rows");
+    expect(f.store.get().hasMore).toBe(false);
+    f.states.length = 0;
+    s.setRows((rows) => [...[104, 103, 102, 101].map((id) => ({ id, name: "new" })), ...rows]);
+    await until(() => f.items().length === 7 && f.exact(), "7 rows");
+    await until(() => s.open.size === 1, "one subscription");
+    expect(f.states.every((state) => state.items.some((row) => row.id === 10))).toBe(true);
+    f.store.loadMore();
+    await until(() => !f.store.get().loadingMore && !f.store.get().hasMore, "the end");
+    expect(f.items()).toHaveLength(7);
+  });
+
   it("random writes while scrolling: always sorted, and exact at the end", async () => {
     let seed = 7;
     const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
@@ -166,7 +197,7 @@ describe("createLiveInfiniteStore", () => {
     expect(f.store.get()).toMatchObject({ status: "loading", items: [] });
     await until(() => f.items().length === 5, "the first page again");
     await until(() => s.open.size === 1, "one subscription");
-    expect([...s.open]).toEqual([{ room: "a" }]);
+    expect([...s.open]).toEqual([{ room: "a", after: 260 }]);
   });
 
   it("stopped: nothing left; followed again: the same pages", async () => {
