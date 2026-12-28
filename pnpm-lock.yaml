@@ -447,6 +447,9 @@ importers:
       eslint:
         specifier: ^10.17.0
         version: 10.17.0(supports-color@11.0.0)
+      eventsource:
+        specifier: ^5.1.7
+        version: 5.1.7
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4

@@ -188,6 +188,75 @@ The state of a `live()` procedure, patches applied, with [`stale: true`](#create
 - With a `createLiveClient`, components that follow the same procedure with the same input share one subscription, stopped with the last of them. Otherwise each component has its own, even with the same key: the key does not tell which client it comes from.
 - It uses the connection of your client, and only takes `live()` procedures: keep `useSubscription` for the others.
 
+## `useLiveInfinite(procedure, options)` — `@reactivly/core/react`
+
+A long list, page by page as the user scrolls, every page live: a feed, a history, a log. On the server, a live query
+with two bounds:
+
+```ts
+const feed = createLiveQuery(async (after?: number, before?: number) => {
+  const rows = db
+    .select()
+    .from(news$())
+    .where(and(
+      after === undefined ? undefined : gte(news.id, after),   // included
+      before === undefined ? undefined : lt(news.id, before),  // excluded
+    ))
+    .orderBy(desc(news.id));
+  return after === undefined ? rows.limit(20) : rows;          // with `after`: all of them
+});
+
+feed: t.procedure
+  .input(z.object({ after: z.number().optional(), before: z.number().optional() }))
+  .subscription(live(({ input }) => feed(input.after, input.before), { patch: "id" })),
+```
+
+```tsx
+const { items, status, hasMore, loadingMore, loadMore } = useLiveInfinite(live.feed.subscribe, { // oRPC: live.feed
+  cursor: (row) => row.id,
+  pageSize: 20,
+});
+```
+
+The hook fills in `after` and `before`. A page is first asked for with its limit. Once full, it is followed down to its last
+row, without a limit: a new row at the top is added to the list and pushes none out. The pages touch and never overlap, so
+a row inserted or deleted anywhere makes no gap and no duplicate.
+
+- `procedure`: from `client.sources(…)` of a [`createLiveClient`](#createliveclientoptions--reactivlycoreclient), as for `useLive`. Its input takes `after` and `before`, both optional.
+- `options.input`: the rest of the input, if any (`{ room }`). Another content is another list, from its first page.
+- `options.cursor(row)`: what the list is sorted by. It must be unique, and never change for a row: for dates, which can be equal, sort by date then id, with a cursor that holds both. A ranking by score has no such cursor: follow it with `useLive` and a `limit`.
+- `options.pageSize`: the limit of the query, the same number. A larger one never finds a full page, and `hasMore` stays `false`.
+- **No limit with `after`**: it would drop the rows at the end of the page, and make a gap.
+- `items`: the rows of all the pages. `hasMore`: there may be more below. `loadingMore`: the next page is on its way. `loadMore()` does nothing meanwhile, nor at the end: it can be called at each scroll.
+- `status`: `loading` until the first page. Then `error` or `lost` as soon as one page is, with `error`, and `items` kept. `stale`: a page is interrupted.
+- After `restart()` of the client, the list starts again from its first page.
+
+**What it costs.** One subscription per page, all followed until the component is gone: a write runs the query of each page open, and only
+the pages that changed send something. Each page is loaded twice, with its limit then without. Clients share the query of a page
+when it ends at the same row, which depends on when they came. Over SSE, each page takes a connection, and browsers open
+about 6 per host with HTTP/1.1: use HTTP/2, or WebSocket. For a history that need not be live, load it with the infinite query of your
+client library instead.
+
+### New rows while the user reads
+
+New rows go to the top at once, which can move what the user reads. To hold them behind a button, remember the newest row shown:
+
+```tsx
+const [top, setTop] = useState<number>();
+const newest = items[0]?.id;
+if (top === undefined && newest !== undefined) setTop(newest);
+
+const fresh = items.filter((row) => top !== undefined && row.id > top);
+const shown = items.slice(fresh.length);
+
+{fresh.length > 0 && <button onClick={() => setTop(newest)}>{fresh.length} new</button>}
+```
+
+### Without React
+
+`createLiveInfiniteStore(procedure, options)`, from `@reactivly/core/client`, takes the same options and gives `get()`, `subscribe(listener)` and
+`loadMore()`. As for `createLiveStore`, the server is only subscribed to while there is a listener. It keeps its pages meanwhile.
+
 ## `useLiveState()` — `@reactivly/core/react`
 
 What `useLive` does with patches, for a subscription you start yourself.

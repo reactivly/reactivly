@@ -78,7 +78,7 @@ migration. [Getting started](https://github.com/reactivly/reactivly/blob/main/do
 |---|---|
 | [Getting started](https://github.com/reactivly/reactivly/blob/main/docs/getting-started.md) | Declare the state, serve it, consume it; what each sub-path needs |
 | [Server](https://github.com/reactivly/reactivly/blob/main/docs/server.md) | `live`, `createLiveQuery`, `createLiveTask`, `createReactivly`, the ESLint rules |
-| [Client](https://github.com/reactivly/reactivly/blob/main/docs/client.md) | `useLive`, `createLiveClient`, `createLiveStore`, patches for large values |
+| [Client](https://github.com/reactivly/reactivly/blob/main/docs/client.md) | `useLive`, `useLiveInfinite`, `createLiveClient`, `createLiveStore`, patches for large values |
 | [Sources](https://github.com/reactivly/reactivly/blob/main/docs/sources.md) | Postgres, files, SQLite, MySQL; with Drizzle or Kysely |
 | [Sessions](https://github.com/reactivly/reactivly/blob/main/docs/sessions.md) | State the server keeps for one client, over WebSocket and SSE |
 | [Patterns](https://github.com/reactivly/reactivly/blob/main/docs/patterns.md) | What to use for each need, and the rules that come from Solid |
