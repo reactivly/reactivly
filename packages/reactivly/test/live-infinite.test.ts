@@ -273,6 +273,78 @@ describe("createLiveInfiniteStore", () => {
   });
 });
 
+describe("createLiveInfiniteStore, on a procedure driven by hand", () => {
+  type Sub = { input: Input; on: LiveSubscriber<Row[]>; open: boolean };
+  function byHand(answer: (sub: Sub) => void = () => {}) {
+    const subs: Sub[] = [];
+    const feed = {
+      subscribe: (input: Input, on: LiveSubscriber<Row[]>) => {
+        const sub = { input, on, open: true };
+        subs.push(sub);
+        answer(sub);
+        return { unsubscribe: () => void (sub.open = false) };
+      },
+    };
+    const client = createLiveClient({ connect: () => ({ feed }) });
+    cleanups.push(() => client.close());
+    const topic = client.sources((api) => api).feed.subscribe as unknown as LiveTopic<Input, Row[]>;
+    const store = createLiveInfiniteStore(topic, { input: { room: "a" }, cursor: (row) => row.id, pageSize: 3 });
+    return { subs, store, client, open: () => subs.filter((sub) => sub.open) };
+  }
+  const ready = (value: Row[]) => ({ status: "ready" as const, value, refreshing: false });
+  const at = (...list: number[]): Row[] => list.map((id) => ({ id, name: "x" }));
+
+  it("a cut before a closed page answers: stale until it does", () => {
+    const h = byHand();
+    cleanups.push(h.store.subscribe(() => {}));
+    h.subs[0]!.on.onData(ready(at(3, 2, 1)));
+    expect(h.store.get()).toMatchObject({ status: "ready", stale: false });
+    h.subs[1]!.on.onConnectionStateChange({ state: "connecting", error: new Error("cut") });
+    expect(h.store.get()).toMatchObject({ status: "ready", stale: true, items: at(3, 2, 1) });
+    h.subs[1]!.on.onData(ready(at(3, 2, 1)));
+    expect(h.store.get()).toMatchObject({ status: "ready", stale: false });
+  });
+
+  it("a closed page that answers with the very same array has answered", () => {
+    const h = byHand();
+    cleanups.push(h.store.subscribe(() => {}));
+    const rows = at(2, 1);
+    h.subs[0]!.on.onData(ready(rows));
+    h.subs[0]!.on.onData(ready(at(5, 4, 3)));
+    expect(h.store.get()).toMatchObject({ stale: true, items: rows });
+    h.subs[1]!.on.onData(ready(rows));
+    expect(h.store.get()).toMatchObject({ stale: false, items: rows });
+  });
+
+  it("restart() before a closed page answers: its rows are forgotten too", () => {
+    const h = byHand();
+    cleanups.push(h.store.subscribe(() => {}));
+    h.subs[0]!.on.onData(ready(at(3, 2, 1)));
+    h.client.restart();
+    expect(h.store.get()).toMatchObject({ status: "loading", items: [], hasMore: false });
+    expect(h.open().map((sub) => sub.input)).toEqual([{ room: "a" }]);
+  });
+
+  it("a listener that leaves and comes back while a page opens: nothing left after it", () => {
+    const h = byHand(({ input, on }) => on.onData(ready(input.before === undefined ? at(3, 2, 1) : at(0))));
+    let stop = () => {};
+    let back = false;
+    const listener = () => {
+      if (h.store.get().items.length < 4 || back) return;
+      back = true;
+      stop();
+      stop = h.store.subscribe(listener);
+    };
+    stop = h.store.subscribe(listener);
+    h.store.loadMore();
+    expect(back).toBe(true);
+    expect(ids(h.store.get().items)).toEqual([3, 2, 1, 0]);
+    expect(h.open()).toHaveLength(2);
+    stop();
+    expect(h.open()).toEqual([]);
+  });
+});
+
 describe("useLiveInfinite", () => {
   it("one list, live, that starts again for another input", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;

@@ -1,8 +1,7 @@
 // A long list followed page by page: one live subscription per page, one list for the UI.
 import type { LiveError } from "../core/protocol.js";
-import type { LiveClientState, LiveTopic } from "./live-client.js";
+import { liveSource, type LiveClientSource, type LiveClientState, type LiveTopic } from "./live-client.js";
 import { same } from "./same.js";
-import { createLiveStore, type LiveStore } from "./store.js";
 
 /**
  * What the procedure of an infinite list takes, among others. The list is sorted by cursor, the first
@@ -53,13 +52,14 @@ export interface LiveInfiniteStore<Row> {
 
 interface Page<Row> {
   readonly range: LiveRange;
-  readonly store: LiveStore<Row[]>;
-  /** The last rows received, kept while the page is subscribed to again. */
+  readonly source: LiveClientSource<Row[]>;
+  state: LiveClientState<Row[]>;
+  /** The last rows received, or those of the page this one replaces until it answers. */
   rows: Row[] | undefined;
-  /** `rows` are those of the page this one replaces: it has received none yet. */
-  given: Row[] | undefined;
-  /** Rows are known to be missing from `given`. */
-  readonly behind: boolean;
+  /** Rows may be missing, or out of date, until the next ones received. */
+  behind: boolean;
+  /** The current subscription, `undefined` when there is none: what a previous one still says is ignored. */
+  turn: object | undefined;
   stop: (() => void) | undefined;
 }
 
@@ -85,36 +85,33 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
 
   const createPage = (range: LiveRange, rows?: Row[], behind = false): Page<Row> => ({
     range,
-    store: createLiveStore(procedure, {
-      input: { ...input, ...range } as unknown as NoInfer<I>,
-      initial: rows && { status: "ready", value: rows, refreshing: true },
-    }),
+    source: procedure[liveSource]({ ...input, ...range } as unknown as I),
+    state: { status: "loading" },
     rows,
-    given: rows,
     behind,
+    turn: undefined,
     stop: undefined,
   });
   let pages = [createPage({})];
+  /** The client may restart, maybe for another account: neither the rows nor the cursors are kept then. */
+  const restarts = () => pages[0]!.source.restarts();
+  let restart = restarts();
   let state: LiveInfiniteState<Row> = loadingInfinite;
 
   const compute = (): LiveInfiniteState<Row> => {
-    const states = pages.map((page) => page.store.get());
     const last = pages.at(-1)!;
     const lists = pages.map((page) => page.rows ?? []);
     const items = lists.length === 1 ? lists[0]! : lists.flat();
     const kept = items.length === state.items.length && items.every((row, i) => row === state.items[i]);
+    const states = pages.map((page) => page.state);
     const failed = states.find((one) => one.status === "lost") ?? states.find((one) => one.status === "error");
     return {
       items: kept ? state.items : items,
       status: failed?.status ?? (pages[0]!.rows ? "ready" : "loading"),
       ...(failed?.error && { error: failed.error }),
-      stale: states.some((one, i) => {
-        const { given, behind } = pages[i]!;
-        // The store does not call the rows it was given stale: it has received none.
-        return one.stale === true || (given !== undefined && (behind || one.status !== "ready"));
-      }),
+      stale: pages.some((page) => page.rows !== undefined && (page.behind || page.state.stale === true)),
       hasMore: last.range.after !== undefined,
-      loadingMore: pages.length > 1 && last.rows === undefined && states.at(-1)!.status === "loading",
+      loadingMore: pages.length > 1 && last.rows === undefined && last.state.status === "loading",
     };
   };
   const update = () => {
@@ -125,19 +122,14 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
     for (const listener of [...listeners]) listener();
   };
 
-  /** The client restarted, maybe for another account: neither its rows nor its cursors are kept. */
-  const forgotten = (page: Page<Row>) => page.rows !== undefined && page.store.get().status === "loading";
-  const reset = () => {
-    const old = pages;
-    pages = [createPage({})];
-    for (const page of old) stop(page);
-  };
-  const receive = (page: Page<Row>) => {
-    const { value } = page.store.get();
-    if (!value) return;
+  const receive = (page: Page<Row>, next: LiveClientState<Row[]>) => {
+    if (next.status === "loading") return; // followed again: what is shown stays meanwhile
+    page.state = next;
+    const { value } = next;
+    if (!value) return void (page.behind = true); // failed before it answered
     const shown = page.rows;
     page.rows = value;
-    if (value !== page.given) page.given = undefined;
+    page.behind = false;
     if (page.range.after !== undefined || value.length < pageSize) return;
     // Full: closed at its last row, or at the one it had if several new rows have just pushed it out.
     const end = cursor(value.at(-1)!);
@@ -150,30 +142,45 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
     stop(page);
   };
   const start = (page: Page<Row>) => {
-    page.stop = page.store.subscribe(() => {
-      if (!pages.includes(page)) return;
-      if (forgotten(page)) {
+    const turn = (page.turn = {});
+    const told = (change: () => void) => () => {
+      if (page.turn !== turn) return;
+      change();
+      update();
+    };
+    const off = page.source.follow(
+      (next) => told(() => receive(page, next))(),
+      told(() => {
         reset();
         start(pages[0]!);
-      } else receive(page);
-      update();
-    });
-    if (pages.includes(page)) receive(page); // others may follow it already
-    if (!pages.includes(page) || listeners.size === 0) stop(page); // closed at once, or left meanwhile
+      }),
+      told(() => (page.behind = true))
+    );
+    // Stopped, or started again, by what it said at once.
+    if (page.turn === turn) page.stop = off;
+    else off();
   };
   const stop = (page: Page<Row>) => {
-    page.stop?.();
-    page.stop = undefined;
+    const off = page.stop;
+    page.turn = page.stop = undefined;
+    off?.();
+  };
+  const reset = () => {
+    const old = pages;
+    pages = [createPage({})];
+    restart = restarts();
+    old.forEach(stop);
   };
 
   return {
-    get: () => (pages.some(forgotten) ? loadingInfinite : state),
+    get: () => (restart === restarts() ? state : loadingInfinite),
     subscribe(listener) {
       const mine = () => listener(); // the same function may listen twice
       listeners.add(mine);
       if (listeners.size === 1) {
-        if (pages.some(forgotten)) reset();
-        for (const page of [...pages]) if (pages.includes(page)) start(page);
+        if (restart !== restarts()) reset();
+        // Starting one may replace the others, or make every listener leave.
+        for (const page of [...pages]) if (listeners.size > 0 && pages.includes(page) && !page.turn) start(page);
         update();
       }
       return () => {
@@ -181,9 +188,9 @@ export function createLiveInfiniteStore<I extends LiveRange, Row>(
       };
     },
     loadMore() {
-      const last = pages.at(-1)!;
-      if (listeners.size === 0 || last.range.after === undefined || forgotten(last)) return;
-      const next = createPage({ before: last.range.after });
+      const { after } = pages.at(-1)!.range;
+      if (listeners.size === 0 || after === undefined || restart !== restarts()) return;
+      const next = createPage({ before: after });
       pages = [...pages, next];
       start(next);
       update();
