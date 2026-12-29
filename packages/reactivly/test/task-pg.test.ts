@@ -62,7 +62,7 @@ it("sends what was there, then what a NOTIFY tells", async () => {
 });
 
 it("a notification sent during a cut is not lost", async () => {
-  await query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%LISTEN%'");
+  await query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query ~ 'LISTEN|pg_trigger'");
   await until(() => errors.length > 0, "the cut");
   await quiet();
   const before = runs;

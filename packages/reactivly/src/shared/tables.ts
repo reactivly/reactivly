@@ -62,14 +62,14 @@ export interface Channels {
   notify(name: string): void;
   /**
    * Sends an error to every reader (the source is down). Readers keep their last value and
-   * recover on the next notification or {@link Channels.recover}.
+   * recover on the next notification or {@link Channels.recover}. `only`: those of some channels.
    */
-  fail(err: unknown): void;
+  fail(err: unknown, only?: (name: string) => boolean): void;
   /**
    * The source is back: clears the errors and re-runs every reader, since changes made while it
-   * was down were not notified.
+   * was down were not notified. `only`: those of some channels.
    */
-  recover(): void;
+  recover(only?: (name: string) => boolean): void;
   /** The channels read right now. */
   active(): string[];
   stats(): ListenerStats;
@@ -97,6 +97,13 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   const cameBack = () => {
     if (down) reconnects++;
     down = false;
+  };
+
+  /** The readers of the channels chosen, whose batched notifications are forgotten. */
+  const take = (only: (name: string) => boolean) => {
+    const chosen = [...sinks].filter(([name]) => only(name));
+    for (const [name] of chosen) pending.delete(name);
+    return chosen.map(([, sink]) => sink);
   };
 
   const flushPending = () => {
@@ -176,21 +183,15 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
   return {
     channel,
     notify,
-    fail: (err) => {
+    fail: (err, only = () => true) => {
       down = true;
       // Notifications batched before the failure must not clear it: only later ones, or recover().
-      clearTimeout(window);
-      window = undefined;
-      pending.clear();
-      sinks.forEach((sink) => sink.fail(err));
+      for (const sink of take(only)) sink.fail(err);
     },
-    recover: () => {
+    recover: (only = () => true) => {
       cameBack();
       // Pending batched notifications are covered by this re-run.
-      clearTimeout(window);
-      window = undefined;
-      pending.clear();
-      sinks.forEach((sink) => sink.bump());
+      for (const sink of take(only)) sink.bump();
     },
     active: () => [...sinks.keys()],
     stats: () => ({ channels: sinks.size, reconnects }),

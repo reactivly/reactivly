@@ -25,6 +25,17 @@ const MAX_VALUE = 200;
 
 /** Hexadecimal characters of a hash. Two values with the same one only cost a run. */
 const HASH = 8;
+/**
+ * The version of the triggers, written in their function. To raise with each change of their SQL:
+ * the `install` of the listener replaces an older version, never a newer one (servers of two
+ * versions may run together during a deployment).
+ */
+const VERSION = 1;
+const VERSION_MARK = "reactivly trigger, version ";
+
+const OPERATIONS = ["INSERT", "UPDATE", "DELETE", "TRUNCATE"] as const;
+type Operation = (typeof OPERATIONS)[number];
+
 /** Starts a payload holding hashes. Any other payload (none, one of another trigger) says nothing. */
 const HASHES = "#";
 
@@ -47,10 +58,13 @@ const parse = (table: TableRef): { schema: string | undefined; name: string } =>
   return { schema: parts.length > 1 ? parts[0] : undefined, name: parts.at(-1)! };
 };
 
-const fullName = (table: TableRef) => {
+/** The table as the user names it: "table" or "schema.table". */
+export const displayName = (table: TableRef) => {
   const { schema, name } = parse(table);
-  return `${schema === undefined ? "" : `${schema}.`}${name}_changes`;
+  return schema === undefined ? name : `${schema}.${name}`;
 };
+
+const fullName = (table: TableRef) => `${displayName(table)}_changes`;
 
 /** The channel the trigger of a table notifies. */
 export const channelFor = (table: TableRef): string => fit(fullName(table));
@@ -60,6 +74,10 @@ export const channelFor = (table: TableRef): string => fit(fullName(table));
 const SEPARATOR = "\0";
 const valueName = (channel: string, hash: string) => SEPARATOR + channel + SEPARATOR + hash;
 const LONG = "long";
+const TABLE = "table";
+
+/** The name of the readers of a whole table: not its channel, which may also be read as such. */
+export const tableReaders = (table: TableRef) => valueName(channelFor(table), TABLE);
 
 /** The name of the readers of one value of a column. */
 export function valueReaders(table: TableRef, column: ColumnRef, value: ColumnValue): string {
@@ -92,20 +110,90 @@ export function dispatch(channel: string, payload: string | undefined, active: (
   }
   for (let i = HASHES.length; i < payload.length; i += HASH) notify(valueName(channel, payload.slice(i, i + HASH)));
   notify(valueName(channel, LONG));
+  notify(valueName(channel, TABLE));
+}
+
+/** The table and the function, quoted for SQL, and the name of the trigger of an operation. */
+function names(table: TableRef) {
+  const { schema, name } = parse(table);
+  const base = fullName(table);
+  const inSchema = (other: string) => `${schema === undefined ? "" : `${quoteIdent(schema)}.`}${quoteIdent(other)}`;
+  return {
+    on: inSchema(name),
+    fn: inSchema(fit(`${base}_notify`)),
+    trigger: (operation: Operation) => fit(`${base}_${operation.toLowerCase()}`),
+  };
+}
+
+/** What {@link triggersSql} answers. */
+export interface Triggers {
+  /** The table exists, in the `search_path` of the connection when it is named without a schema. */
+  found: boolean;
+  /** Every operation has its trigger, enabled. */
+  complete: boolean;
+  /** Their function is the one of this version, or of a newer one. */
+  current: boolean;
+  /** The version of the function, whatever the triggers: `null` when there is none. */
+  version: number | null;
+}
+
+/** SQL reading which triggers of {@link notifyTriggerSql} a table has: one row of {@link Triggers}. */
+export function triggersSql(table: TableRef): string {
+  const { on, fn, trigger } = names(table);
+  const version = `coalesce(substring(p.prosrc FROM '${VERSION_MARK}([0-9]+)')::int, 0)`;
+  const relation = `pg_catalog.to_regclass(${quoteLiteral(on)})`;
+  return `SELECT ${relation} IS NOT NULL AS found, count(*) = ${OPERATIONS.length} AS complete,
+  coalesce(min(${version}), 0) >= ${VERSION} AS current,
+  (SELECT ${version} FROM pg_catalog.pg_proc AS p WHERE p.oid = pg_catalog.to_regprocedure(${quoteLiteral(`${fn}()`)})) AS version
+FROM pg_catalog.pg_trigger AS t JOIN pg_catalog.pg_proc AS p ON p.oid = t.tgfoid
+WHERE t.tgrelid = ${relation} AND t.tgenabled IN ('O', 'A') AND t.tgname IN (${OPERATIONS.map((o) => quoteLiteral(trigger(o))).join(", ")})`;
+}
+
+/**
+ * SQL running {@link notifyTriggerSql} from a running server, in one transaction. Creating a
+ * trigger waits for the writes in progress, and the next ones queue behind it: it gives up after
+ * `lockTimeout` ms. Servers starting together take turns, and look again at what the previous one
+ * left. A function of this version stays: only its owner may replace it. The triggers of a newer
+ * version are not repaired: only that version knows what they are.
+ */
+export function installSql(table: TableRef, lockTimeout: number): string {
+  const { createFunction, createTriggers } = statements(table);
+  return `SELECT pg_catalog.set_config('lock_timeout', '${lockTimeout}', true);
+SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('reactivly'), pg_catalog.hashtext(${quoteLiteral(fullName(table))}));
+DO ${dollar(`
+DECLARE
+  installed record;
+BEGIN
+  ${triggersSql(table).replace("SELECT ", "SELECT INTO installed ")};
+  IF installed.complete AND installed.current THEN
+    RETURN;
+  ELSIF installed.version > ${VERSION} THEN
+    RAISE EXCEPTION USING MESSAGE = ${quoteLiteral(
+      `The notify triggers on "${displayName(table)}" are those of a newer version of reactivly, and one is missing or disabled: run the notifyTriggerSql of that version`
+    )};
+  END IF;
+  IF installed.version IS DISTINCT FROM ${VERSION} THEN
+    EXECUTE ${quoteLiteral(createFunction)};
+  END IF;
+  EXECUTE ${quoteLiteral(createTriggers)};
+END;
+`)};`;
 }
 
 /**
  * SQL creating the triggers that tell the listener what each statement writes: insert, update,
  * delete or truncate. Run it once per table, in a migration: whatever the queries follow later
  * (`listener.table(table, { by, value })`), and whatever the columns become, it stays the same.
+ * Running it again replaces them, without blocking the reads. Needs PostgreSQL 14.
  */
 export function notifyTriggerSql(table: TableRef): string {
-  const { schema, name: unqualified } = parse(table);
-  const inSchema = (name: string) => `${schema === undefined ? "" : `${quoteIdent(schema)}.`}${quoteIdent(name)}`;
-  const on = inSchema(unqualified);
+  const { createFunction, createTriggers } = statements(table);
+  return `${createFunction}\n${createTriggers}`;
+}
+
+function statements(table: TableRef) {
+  const { on, fn, trigger } = names(table);
   const channel = channelFor(table);
-  const base = fullName(table);
-  const fn = inSchema(fit(`${base}_notify`));
   const OLD = "reactivly_old";
   const NEW = "reactivly_new";
 
@@ -124,6 +212,7 @@ export function notifyTriggerSql(table: TableRef): string {
   const content = (from: string) => `SELECT to_jsonb(r.*) AS content FROM ${from} AS r`;
 
   const body = `
+-- ${VERSION_MARK}${VERSION}
 DECLARE
   written int;
   payload text := '';
@@ -145,14 +234,12 @@ BEGIN
   RETURN NULL;
 END;
 `;
-  const trigger = (operation: string) => quoteIdent(fit(`${base}_${operation.toLowerCase()}`));
-  const drop = (operation: string) => `DROP TRIGGER IF EXISTS ${trigger(operation)} ON ${on};`;
-  const create = (operation: string) => `CREATE TRIGGER ${trigger(operation)} AFTER ${operation} ON ${on} `;
+  const create = (operation: Operation) => `CREATE OR REPLACE TRIGGER ${quoteIdent(trigger(operation))} AFTER ${operation} ON ${on} `;
   const call = (argument = "") => `FOR EACH STATEMENT EXECUTE FUNCTION ${fn}(${argument})`;
   // PostgreSQL refuses REFERENCING on a foreign table: its trigger cannot read the rows, and tells
   // every reader. The argument says so to the function, which must not look for the rows: a table of
   // the user could have their name.
-  const execute = (operation: string, referencing: string) =>
+  const execute = (operation: Operation, referencing: string) =>
     `  EXECUTE ${quoteLiteral(create(operation))} || CASE WHEN is_foreign THEN ${quoteLiteral(call("'foreign'"))} ELSE ${quoteLiteral(referencing + call())} END;`;
   const triggers = `
 DECLARE
@@ -163,10 +250,11 @@ ${execute("UPDATE", `REFERENCING OLD TABLE AS ${OLD} NEW TABLE AS ${NEW} `)}
 ${execute("DELETE", `REFERENCING OLD TABLE AS ${OLD} `)}
 END;
 `;
-  return `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
-${["INSERT", "UPDATE", "DELETE", "TRUNCATE"].map(drop).join("\n")}
-DO ${dollar(triggers)};
-${create("TRUNCATE")}${call()};`;
+  return {
+    createFunction: `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;`,
+    createTriggers: `DO ${dollar(triggers)};
+${create("TRUNCATE")}${call()};`,
+  };
 }
 
 /** `text`, dollar-quoted. */
