@@ -133,8 +133,8 @@ export interface Triggers {
   complete: boolean;
   /** Their function is the one of this version, or of a newer one. */
   current: boolean;
-  /** The function is the one of a newer version, whatever the triggers. */
-  newer: boolean;
+  /** The version of the function, whatever the triggers: `null` when there is none. */
+  version: number | null;
 }
 
 /** SQL reading which triggers of {@link notifyTriggerSql} a table has: one row of {@link Triggers}. */
@@ -144,7 +144,7 @@ export function triggersSql(table: TableRef): string {
   const relation = `pg_catalog.to_regclass(${quoteLiteral(on)})`;
   return `SELECT ${relation} IS NOT NULL AS found, count(*) = ${OPERATIONS.length} AS complete,
   coalesce(min(${version}), 0) >= ${VERSION} AS current,
-  EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = pg_catalog.to_regprocedure(${quoteLiteral(`${fn}()`)}) AND ${version} > ${VERSION}) AS newer
+  (SELECT ${version} FROM pg_catalog.pg_proc AS p WHERE p.oid = pg_catalog.to_regprocedure(${quoteLiteral(`${fn}()`)})) AS version
 FROM pg_catalog.pg_trigger AS t JOIN pg_catalog.pg_proc AS p ON p.oid = t.tgfoid
 WHERE t.tgrelid = ${relation} AND t.tgenabled IN ('O', 'A') AND t.tgname IN (${OPERATIONS.map((o) => quoteLiteral(trigger(o))).join(", ")})`;
 }
@@ -153,10 +153,12 @@ WHERE t.tgrelid = ${relation} AND t.tgenabled IN ('O', 'A') AND t.tgname IN (${O
  * SQL running {@link notifyTriggerSql} from a running server, in one transaction. Creating a
  * trigger waits for the writes in progress, and the next ones queue behind it: it gives up after
  * `lockTimeout` ms. Servers starting together take turns, and look again at what the previous one
- * left. The triggers of a newer version are not repaired: only that version knows what they are.
+ * left. A function of this version stays: only its owner may replace it. The triggers of a newer
+ * version are not repaired: only that version knows what they are.
  */
-export const installSql = (table: TableRef, lockTimeout: number): string =>
-  `SELECT pg_catalog.set_config('lock_timeout', '${lockTimeout}', true);
+export function installSql(table: TableRef, lockTimeout: number): string {
+  const { createFunction, createTriggers } = statements(table);
+  return `SELECT pg_catalog.set_config('lock_timeout', '${lockTimeout}', true);
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('reactivly'), pg_catalog.hashtext(${quoteLiteral(fullName(table))}));
 DO ${dollar(`
 DECLARE
@@ -165,14 +167,18 @@ BEGIN
   ${triggersSql(table).replace("SELECT ", "SELECT INTO installed ")};
   IF installed.complete AND installed.current THEN
     RETURN;
-  ELSIF installed.newer THEN
+  ELSIF installed.version > ${VERSION} THEN
     RAISE EXCEPTION USING MESSAGE = ${quoteLiteral(
       `The notify triggers on "${displayName(table)}" are those of a newer version of reactivly, and one is missing or disabled: run the notifyTriggerSql of that version`
     )};
   END IF;
-  EXECUTE ${quoteLiteral(notifyTriggerSql(table))};
+  IF installed.version IS DISTINCT FROM ${VERSION} THEN
+    EXECUTE ${quoteLiteral(createFunction)};
+  END IF;
+  EXECUTE ${quoteLiteral(createTriggers)};
 END;
 `)};`;
+}
 
 /**
  * SQL creating the triggers that tell the listener what each statement writes: insert, update,
@@ -181,6 +187,11 @@ END;
  * Running it again replaces them, without blocking the reads. Needs PostgreSQL 14.
  */
 export function notifyTriggerSql(table: TableRef): string {
+  const { createFunction, createTriggers } = statements(table);
+  return `${createFunction}\n${createTriggers}`;
+}
+
+function statements(table: TableRef) {
   const { on, fn, trigger } = names(table);
   const channel = channelFor(table);
   const OLD = "reactivly_old";
@@ -239,9 +250,11 @@ ${execute("UPDATE", `REFERENCING OLD TABLE AS ${OLD} NEW TABLE AS ${NEW} `)}
 ${execute("DELETE", `REFERENCING OLD TABLE AS ${OLD} `)}
 END;
 `;
-  return `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;
-DO ${dollar(triggers)};
-${create("TRUNCATE")}${call()};`;
+  return {
+    createFunction: `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS ${dollar(body)} LANGUAGE plpgsql;`,
+    createTriggers: `DO ${dollar(triggers)};
+${create("TRUNCATE")}${call()};`,
+  };
 }
 
 /** `text`, dollar-quoted. */

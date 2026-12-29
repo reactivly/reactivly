@@ -239,6 +239,37 @@ describe("install: true", () => {
     await busy.shows(3);
   });
 
+  it("many busy tables do not pass for a lost connection", async () => {
+    const tables = Array.from({ length: 8 }, (_, i) => `jam${i}`);
+    await query(tables.map((t) => `CREATE TABLE ${t} (id int);`).join(""));
+    const writer = new pg.Client({ connectionString: server.connectionString });
+    await writer.connect();
+    cleanups.push(() => writer.end());
+    await writer.query("BEGIN;" + tables.map((t) => `INSERT INTO ${t} VALUES (1);`).join(""));
+    const listener = listen({ install: true, heartbeat: { interval: 30_000, timeout: 400 } }); // 100 ms for a lock
+    const raw = await hear(listener, "calm");
+    const readers = tables.map((t) => count(listener, t));
+    await Promise.all(readers.map((r) => r.fails()));
+    await writer.query("COMMIT");
+    await Promise.all(readers.map((r) => r.shows(1)));
+    expect(raw.every((s) => s.status === "ready")).toBe(true);
+  });
+
+  it("repairs the triggers without replacing the function of another role", async () => {
+    await query("CREATE ROLE repairer LOGIN PASSWORD 'postgres'; CREATE TABLE owned (id int);" + notifyTriggerSql("owned"));
+    await query("GRANT SELECT, TRIGGER ON owned TO repairer; DROP TRIGGER owned_changes_update ON owned");
+    const owned = count(listen({ install: true, user: "repairer" }), "owned");
+    await until(() => owned.runs() >= 2, "the run once it is followed");
+    expect(await triggers("owned")).toHaveLength(4);
+    await owned.stop();
+
+    for (const op of ["insert", "update", "delete", "truncate"]) await query(`DROP TRIGGER owned_changes_${op} ON owned`);
+    const again = count(listen({ install: true, user: "repairer" }), "owned");
+    await until(() => again.runs() >= 2, "the run once it is followed");
+    await query("INSERT INTO owned VALUES (1)");
+    await again.shows(1);
+  });
+
   it("says so when the role may not, and works once it may", async () => {
     await query("CREATE ROLE app LOGIN PASSWORD 'postgres'; CREATE TABLE guarded (id int)");
     const guarded = count(listen({ install: true, user: "app" }), "guarded");

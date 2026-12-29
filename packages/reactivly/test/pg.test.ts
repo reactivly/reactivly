@@ -171,6 +171,52 @@ describe("createPgListener", () => {
     await listener.close();
   });
 
+  it("a notification received during the check does not hide that a table has no triggers", async () => {
+    const client = new FakeClient();
+    client.triggers = { found: true, complete: false, current: false };
+    let answer: (() => void) | undefined;
+    client.asked = (sql) => (sql.includes("pg_trigger") ? new Promise<void>((r) => (answer = r)) : Promise.resolve());
+    const listener = createPgListener({ client: () => client, batch: 30, reconnect: { minDelay: 10_000 } });
+    const items$ = listener.table(items);
+    const reader = observeChannel(() => (items$(), 1));
+    await until(() => answer !== undefined, "the check");
+    client.notify("items_changes", "#");
+    answer!();
+    await until(() => reader.last()?.status === "error", "the error");
+    await settle(80); // past the end of the batch
+    expect(reader.last()?.status).toBe("error");
+    expect(reader.states.filter((s) => s.status === "error")).toHaveLength(1);
+    await reader.stop();
+    await listener.close();
+  });
+
+  it("a repair started for readers that left says nothing to the next ones", async () => {
+    const client = new FakeClient();
+    const answers = (complete: boolean) => (client.triggers = { found: true, complete, current: complete });
+    let checks = 0;
+    let answer: (() => void) | undefined;
+    client.asked = async (sql) => {
+      if (!sql.includes("pg_trigger")) return;
+      const repairing = ++checks === 2;
+      if (repairing) await new Promise<void>((r) => (answer = r));
+      answers(repairing);
+    };
+    const listener = createPgListener({ client: () => client, batch: 0, reconnect: fast });
+    const items$ = listener.table(items);
+    const raw = observeChannel(listener.channel("items_changes"));
+    const first = observeChannel(() => (items$(), 1));
+    await until(() => answer !== undefined, "the repair");
+    await first.stop();
+    const second = observeChannel(() => (items$(), 1));
+    await settle(20);
+    answer!();
+    await until(() => checks >= 4, "the next repair");
+    expect(second.last()?.status).toBe("error");
+    await second.stop();
+    await raw.stop();
+    await listener.close();
+  });
+
   it("LISTENs once for all the values of a table, until the last one leaves", async () => {
     const client = new FakeClient();
     const listener = createPgListener({ client: () => client, batch: 0 });

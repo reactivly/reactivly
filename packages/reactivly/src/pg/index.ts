@@ -163,14 +163,32 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     }
   };
 
-  /** Sends a query on the connection, which is lost if it does not answer. */
-  const ask = async (c: ListenClient, sql: string) => {
-    try {
-      return await answered(c, c.query(sql));
-    } catch (err) {
-      if (err instanceof NoAnswer) lost(c, err);
-      throw err;
-    }
+  /** The end of the last query of each connection. */
+  const turns = new WeakMap<ListenClient, Promise<unknown>>();
+
+  /**
+   * Sends a query on the connection, which is lost if it does not answer. One at a time, as
+   * PostgreSQL runs them: the time to answer must not count the wait for the previous ones.
+   */
+  const ask = (c: ListenClient, sql: string) => {
+    const send = async () => {
+      if (closed || reported.has(c)) throw lostFor ?? new Error("The PostgreSQL listener connection is closed");
+      try {
+        return await answered(c, c.query(sql));
+      } catch (err) {
+        if (err instanceof NoAnswer) lost(c, err);
+        throw err;
+      }
+    };
+    const previous = turns.get(c);
+    const answer = previous ? previous.then(send) : send();
+    const turn: Promise<unknown> = answer
+      .catch(() => {})
+      .then(() => {
+        if (turns.get(c) === turn) turns.delete(c);
+      });
+    turns.set(c, turn);
+    return answer;
   };
 
   const scheduleBeat = (c: ListenClient) => {
@@ -179,7 +197,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     beat = setTimeout(async () => {
       // Any failure counts: the driver may give up before us (`query_timeout` of pg). Without
       // readers, a sleeping database is left alone: the LISTEN of the next reader checks it.
-      if (channels.active().length > 0) await answered(c, c.query("SELECT 1")).catch((err: unknown) => lost(c, err));
+      if (channels.active().length > 0) await ask(c, "SELECT 1").catch((err: unknown) => lost(c, err));
       scheduleBeat(c);
     }, heartbeat.interval);
   };
@@ -291,6 +309,8 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       check.over = true;
       if (!missing) return void untold.delete(channel);
       untold.set(channel, missing.err);
+      // Now: a notification already batched for these readers must not clear the error later.
+      channels.fail(missing.err, readersOf(channel));
       repair.schedule();
     })();
     return check.done;
@@ -301,13 +321,18 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     for (const channel of [...untold.keys()]) {
       const c = client;
       if (!c) return; // the reconnection checks them all
+      const check = listening.get(c)?.get(channel)?.check;
+      /** The readers it is done for are still there, not others that came after them. */
+      const isCurrent = () => client === c && untold.has(channel) && listening.get(c)?.get(channel)?.check === check;
       try {
         await checkTriggers(c, channel);
       } catch (err) {
-        if (client === c && untold.has(channel)) untold.set(channel, err);
+        if (isCurrent()) untold.set(channel, err);
         continue;
       }
-      if (client === c && untold.delete(channel)) channels.recover(readersOf(channel));
+      if (!isCurrent()) continue;
+      untold.delete(channel);
+      channels.recover(readersOf(channel));
     }
     if (untold.size > 0) throw new Error("Tables still have no triggers");
   }, config.reconnect || {});
@@ -358,8 +383,8 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     }
     // Lost again meanwhile: the readers keep the error, and the next attempt waits longer.
     if (client !== c) throw new Error("The PostgreSQL listener connection was lost again");
+    // The readers of a table without its triggers have just been told.
     channels.recover((name) => !untold.has(listenedChannel(name)) || listenedChannel(name) === name);
-    for (const [channel, err] of untold) channels.fail(err, readersOf(channel));
   }, config.reconnect || {});
 
   const channels = createChannels(
@@ -388,7 +413,6 @@ export function createPgListener(config: PgListenerConfig): PgListener {
             if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
             throw err;
           }
-          if (ofTable && untold.has(channel)) throw untold.get(channel);
         })();
       },
       async stop(name) {
