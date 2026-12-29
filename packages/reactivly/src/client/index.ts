@@ -12,6 +12,8 @@ export type {
 export { applyLiveUpdate, applyPatch, liveStates } from "./apply.js";
 export { createLiveClient } from "./live-client.js";
 export { createLiveStore } from "./store.js";
+export { createLiveInfiniteStore } from "./infinite.js";
+export type { LiveInfiniteOptions, LiveInfiniteState, LiveInfiniteStore, LiveRange } from "./infinite.js";
 export type { LiveSource, LiveStore, LiveStoreOptions } from "./store.js";
 export type {
   AnyLiveUpdate,

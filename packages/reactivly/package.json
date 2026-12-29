@@ -95,6 +95,7 @@
     "drizzle-orm": "^0.45.4",
     "embedded-postgres": "19.0.0-beta.20",
     "eslint": "^10.17.0",
+    "eventsource": "^5.1.7",
     "happy-dom": "^21.0.4",
     "kysely": "^0.29.10",
     "mysql-memory-server": "^1.18.0",

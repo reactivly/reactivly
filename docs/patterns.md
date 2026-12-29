@@ -20,6 +20,7 @@ Everything else is plain Solid:
 | Chain async steps | One async step per memo; read upstream memos synchronously (a pending value suspends the reader) |
 | Cancel superseded work | `const ctrl = new AbortController(); onCleanup(() => ctrl.abort());` |
 | Debounce | Not needed with `createLiveQuery`. To slow a query on purpose, `await setTimeout(ms)` at its start: changes meanwhile are merged into the next run |
+| Infinite scroll, every page live | [`useLiveInfinite`](client.md#useliveinfiniteprocedure-options--reactivlycorereact), on a live query with `after` and `before` |
 | Large list, few rows change at a time | `live(fn, { patch: "id" })`, applied by `useLive` or `@reactivly/core/client` |
 | Large object, or lists in an object | `live(fn, { patch: true })`, `live(fn, { patch: { messages: "id" } })` |
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `patch`: only the views that change are sent |

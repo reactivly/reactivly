@@ -12,10 +12,12 @@ import {
   type LiveTopic,
   type LiveValue,
 } from "../client/index.js";
+import { createLiveInfiniteStore, loadingInfinite, type LiveInfiniteOptions, type LiveInfiniteState, type LiveRange } from "../client/infinite.js";
 import { sourceFor } from "../client/live-client.js";
 import { same } from "../client/same.js";
 import type { LiveState, LiveUpdate } from "../core/protocol.js";
 
+export type { LiveInfiniteOptions, LiveInfiniteState, LiveRange } from "../client/infinite.js";
 export type { AnyLiveUpdate, LiveClientRetry, LiveClientSource, LiveClientState, LiveSource, LiveTopic, LiveValue } from "../client/index.js";
 export type { LiveError, LivePatch, LiveState, LiveUpdate } from "../core/protocol.js";
 
@@ -133,6 +135,36 @@ export function useLive<T, S>(
   // For a `select` written in the component, which is a new one at each render.
   useEffect(() => void (shown.current = state), [state]);
   return state;
+}
+
+/**
+ * Follows a long list page by page, every page live, on the connection of a `createLiveClient`. The
+ * procedure takes `after` and `before` in its input (see {@link LiveRange}), which the hook fills in.
+ *
+ * ```tsx
+ * const { items, hasMore, loadMore } = useLiveInfinite(live.feed, { // tRPC: live.feed.subscribe
+ *   input: { room },
+ *   cursor: (row) => row.id,
+ *   pageSize: 20,
+ * });
+ * ```
+ *
+ * Another `input` is another list: it starts again from its first page. `cursor` and `pageSize` are read when a
+ * list starts: changing them alone does nothing.
+ */
+export function useLiveInfinite<I extends LiveRange, Row>(
+  procedure: LiveTopic<I, Row[]>,
+  options: LiveInfiniteOptions<NoInfer<I>, NoInfer<Row>>
+): LiveInfiniteState<Row> & { loadMore: () => void } {
+  const id = hashKey(sourceFor(procedure as LiveTopic<never, Row[]> | LiveClientSource<Row[]>, { ...options.input }).queryKey);
+  const create = () => ({ id, store: createLiveInfiniteStore(procedure, options) });
+  const [kept, keep] = useState(create);
+  let current = kept;
+  // Replaced during this render, so the old list is never shown for the new input.
+  if (kept.id !== id) keep((current = create()));
+  const { store } = current;
+  const state = useSyncExternalStore(store.subscribe, store.get, () => loadingInfinite as LiveInfiniteState<Row>);
+  return { ...state, loadMore: store.loadMore };
 }
 
 /** `state` with a part of its value. What has the same content as `last` keeps its reference. */
