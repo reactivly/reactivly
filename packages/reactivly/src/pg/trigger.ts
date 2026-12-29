@@ -74,6 +74,10 @@ export const channelFor = (table: TableRef): string => fit(fullName(table));
 const SEPARATOR = "\0";
 const valueName = (channel: string, hash: string) => SEPARATOR + channel + SEPARATOR + hash;
 const LONG = "long";
+const TABLE = "table";
+
+/** The name of the readers of a whole table: not its channel, which may also be read as such. */
+export const tableReaders = (table: TableRef) => valueName(channelFor(table), TABLE);
 
 /** The name of the readers of one value of a column. */
 export function valueReaders(table: TableRef, column: ColumnRef, value: ColumnValue): string {
@@ -106,6 +110,7 @@ export function dispatch(channel: string, payload: string | undefined, active: (
   }
   for (let i = HASHES.length; i < payload.length; i += HASH) notify(valueName(channel, payload.slice(i, i + HASH)));
   notify(valueName(channel, LONG));
+  notify(valueName(channel, TABLE));
 }
 
 /** The table and the function, quoted for SQL, and the name of the trigger of an operation. */
@@ -128,14 +133,18 @@ export interface Triggers {
   complete: boolean;
   /** Their function is the one of this version, or of a newer one. */
   current: boolean;
+  /** The function is the one of a newer version, whatever the triggers. */
+  newer: boolean;
 }
 
 /** SQL reading which triggers of {@link notifyTriggerSql} a table has: one row of {@link Triggers}. */
 export function triggersSql(table: TableRef): string {
-  const { on, trigger } = names(table);
+  const { on, fn, trigger } = names(table);
+  const version = `coalesce(substring(p.prosrc FROM '${VERSION_MARK}([0-9]+)')::int, 0)`;
   const relation = `pg_catalog.to_regclass(${quoteLiteral(on)})`;
   return `SELECT ${relation} IS NOT NULL AS found, count(*) = ${OPERATIONS.length} AS complete,
-  coalesce(min(coalesce(substring(p.prosrc FROM '${VERSION_MARK}([0-9]+)')::int, 0)), 0) >= ${VERSION} AS current
+  coalesce(min(${version}), 0) >= ${VERSION} AS current,
+  EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = pg_catalog.to_regprocedure(${quoteLiteral(`${fn}()`)}) AND ${version} > ${VERSION}) AS newer
 FROM pg_catalog.pg_trigger AS t JOIN pg_catalog.pg_proc AS p ON p.oid = t.tgfoid
 WHERE t.tgrelid = ${relation} AND t.tgenabled IN ('O', 'A') AND t.tgname IN (${OPERATIONS.map((o) => quoteLiteral(trigger(o))).join(", ")})`;
 }
@@ -143,12 +152,27 @@ WHERE t.tgrelid = ${relation} AND t.tgenabled IN ('O', 'A') AND t.tgname IN (${O
 /**
  * SQL running {@link notifyTriggerSql} from a running server, in one transaction. Creating a
  * trigger waits for the writes in progress, and the next ones queue behind it: it gives up after
- * `lockTimeout` ms. Servers starting together take turns.
+ * `lockTimeout` ms. Servers starting together take turns, and look again at what the previous one
+ * left. The triggers of a newer version are not repaired: only that version knows what they are.
  */
 export const installSql = (table: TableRef, lockTimeout: number): string =>
   `SELECT pg_catalog.set_config('lock_timeout', '${lockTimeout}', true);
 SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('reactivly'), pg_catalog.hashtext(${quoteLiteral(fullName(table))}));
-${notifyTriggerSql(table)}`;
+DO ${dollar(`
+DECLARE
+  installed record;
+BEGIN
+  ${triggersSql(table).replace("SELECT ", "SELECT INTO installed ")};
+  IF installed.complete AND installed.current THEN
+    RETURN;
+  ELSIF installed.newer THEN
+    RAISE EXCEPTION USING MESSAGE = ${quoteLiteral(
+      `The notify triggers on "${displayName(table)}" are those of a newer version of reactivly, and one is missing or disabled: run the notifyTriggerSql of that version`
+    )};
+  END IF;
+  EXECUTE ${quoteLiteral(notifyTriggerSql(table))};
+END;
+`)};`;
 
 /**
  * SQL creating the triggers that tell the listener what each statement writes: insert, update,

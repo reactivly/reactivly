@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createLiveQuery, liveStream, type LiveState } from "../src/index.js";
 import { createPgListener, notifyTriggerSql, type PgListener, type PgListenerConfig } from "../src/pg/index.js";
 import { startPostgres } from "./helpers/postgres.js";
-import { settle, until } from "./helpers/time.js";
+import { settle, tick, until } from "./helpers/time.js";
 
 let server: Awaited<ReturnType<typeof startPostgres>>;
 const query = (sql: string) => server.db.query(sql);
@@ -56,9 +56,23 @@ function count(listener: PgListener, table: string) {
   };
 }
 
+/** Keeps a raw channel read. */
+async function hear(listener: PgListener, channel: string) {
+  const ctrl = new AbortController();
+  const states: LiveState<number>[] = [];
+  const done = (async () => {
+    for await (const s of liveStream(listener.channel(channel), { signal: ctrl.signal })) states.push(s);
+  })();
+  cleanups.push(() => (ctrl.abort(), done));
+  await until(() => states.length >= 2, "the LISTEN"); // the first read, then the one once it is active
+  return states;
+}
+
 /** The triggers of a table. A replaced trigger keeps its oid: `xmin` tells it was written again. */
 const triggers = async (table: string) =>
   (await query(`SELECT tgname, xmin::text FROM pg_trigger WHERE tgrelid = '${table}'::regclass ORDER BY tgname`)).rows;
+/** The SQL of a later version of reactivly. */
+const newer = (table: string) => notifyTriggerSql(table).replace(/(trigger, version )\d+/, "$1999");
 const source = async (table: string): Promise<string> =>
   (await query(`SELECT prosrc FROM pg_proc WHERE proname = '${table}_changes_notify'`)).rows[0].prosrc;
 
@@ -108,8 +122,25 @@ describe("a table without its triggers", () => {
     await query("ALTER TABLE partly DISABLE TRIGGER partly_changes_update");
     const partly = count(listen(), "partly");
     await partly.fails();
+    await query("INSERT INTO partly VALUES (1)"); // told, but the next update would not be
+    await settle(100);
+    expect(partly.last()?.status).toBe("error");
     await query("ALTER TABLE partly ENABLE TRIGGER partly_changes_update");
-    await partly.shows(0);
+    await partly.shows(1);
+  });
+
+  it("is an error for its readers only, when its channel is already read by name", async () => {
+    await query("CREATE TABLE named (id int)");
+    const listener = listen();
+    const raw = await hear(listener, "named_changes");
+    const named = count(listener, "named");
+    await named.fails();
+    await settle(100);
+    expect(raw.every((s) => s.status === "ready")).toBe(true);
+    await query(notifyTriggerSql("named"));
+    await named.shows(0);
+    await query("INSERT INTO named VALUES (1)");
+    await named.shows(1);
   });
 });
 
@@ -153,6 +184,41 @@ describe("install: true", () => {
       await query(`INSERT INTO ${table} VALUES (1)`);
       await reader.shows(1);
     }
+  });
+
+  it("creates the triggers of a table whose channel is already read by name", async () => {
+    await query("CREATE TABLE named2 (id int)");
+    const listener = listen({ install: true });
+    await hear(listener, "named2_changes");
+    const named = count(listener, "named2");
+    await until(() => named.runs() >= 2, "the run once it is followed");
+    expect(await triggers("named2")).toHaveLength(4);
+  });
+
+  it("does not repair the triggers of a newer version with its own", async () => {
+    await query("CREATE TABLE ahead (id int);" + newer("ahead") + "ALTER TABLE ahead DISABLE TRIGGER ahead_changes_update");
+    const before = await triggers("ahead");
+    const ahead = count(listen({ install: true }), "ahead");
+    await ahead.fails();
+    await settle(100);
+    expect(await source("ahead")).toContain("version 999\n");
+    expect((await triggers("ahead"))).toEqual(before);
+    await query("ALTER TABLE ahead ENABLE TRIGGER ahead_changes_update");
+    await ahead.shows(0);
+  });
+
+  it("leaves the triggers a newer server installed while it was waiting", async () => {
+    await query("CREATE TABLE raced (id int)");
+    const other = new pg.Client({ connectionString: server.connectionString });
+    await other.connect();
+    cleanups.push(() => other.end());
+    await other.query("BEGIN; SELECT pg_advisory_xact_lock(hashtext('reactivly'), hashtext('raced_changes'))");
+    const raced = count(listen({ install: true }), "raced");
+    const waiting = async () => (await query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows.length > 0;
+    while (!(await waiting())) await tick(5);
+    await other.query(newer("raced") + "COMMIT");
+    await until(() => raced.runs() >= 2, "the run once it is followed");
+    expect(await source("raced")).toContain("version 999\n");
   });
 
   it("gives up on a busy table so that writes go on, and tries again", async () => {

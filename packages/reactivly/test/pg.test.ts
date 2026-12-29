@@ -13,6 +13,8 @@ class FakeClient implements ListenClient {
   queries: string[] = [];
   connects = 0;
   ended = false;
+  /** What every table is said to have. */
+  triggers = { found: true, complete: true, current: true };
   /** Replaces what a query does. */
   asked?: (sql: string) => Promise<void>;
   private handlers: Record<string, ((arg: unknown) => void)[]> = {};
@@ -22,7 +24,7 @@ class FakeClient implements ListenClient {
   async query(sql: string) {
     if (this.asked) await this.asked(sql);
     else if (!sql.includes("pg_trigger")) this.queries.push(sql);
-    return { rows: [{ found: true, complete: true, current: true }] }; // every table has its triggers
+    return { rows: [this.triggers] };
   }
   on(event: string, listener: (arg: never) => void) {
     (this.handlers[event] ??= []).push(listener as (arg: unknown) => void);
@@ -137,6 +139,36 @@ describe("createPgListener", () => {
 
     await listener.close();
     expect(client.ended).toBe(true);
+  });
+
+  it("a late answer of a lost connection does not hide that a table has no triggers", async () => {
+    const pool = clients();
+    let answer!: () => void;
+    let checkedAgain = false;
+    const listener = createPgListener({
+      client: () => {
+        const c = pool.make();
+        if (pool.made.length === 1) c.asked = (sql) => (sql.includes("pg_trigger") ? new Promise<void>((r) => (answer = r)) : Promise.resolve());
+        else {
+          c.triggers = { found: true, complete: false, current: false };
+          c.asked = async (sql) => void (checkedAgain ||= sql.includes("pg_trigger"));
+        }
+        return c;
+      },
+      batch: 0,
+      reconnect: fast,
+    });
+    const items$ = listener.table(items);
+    const reader = observeChannel(() => (items$(), 1));
+    await until(() => answer !== undefined, "the check");
+    pool.last().fail(new Error("lost"));
+    await until(() => checkedAgain, "the second check");
+    answer();
+    await settle();
+    pool.last().triggers = { found: true, complete: true, current: true };
+    await until(() => reader.last()?.status === "ready", "the triggers");
+    await reader.stop();
+    await listener.close();
   });
 
   it("LISTENs once for all the values of a table, until the last one leaves", async () => {

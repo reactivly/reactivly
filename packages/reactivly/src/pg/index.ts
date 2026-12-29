@@ -7,6 +7,7 @@ import {
   installSql,
   listenedChannel,
   notifyTriggerSql,
+  tableReaders,
   triggersSql,
   valueReaders,
   type ColumnRef,
@@ -68,7 +69,7 @@ export type PgListenerConfig = (
    * Creates the triggers of a table (those of {@link notifyTriggerSql}) when its first reader
    * finds them missing or older than this version: no migration to write. They are never dropped.
    * The role of the connection needs the rights to do so: `TRIGGER` on the table, `CREATE` on its
-   * schema. Without this option, the readers of a table without its triggers get an error. Either
+   * schema, and to own the function of the triggers to replace an older version. Without this option, the readers of a table without its triggers get an error. Either
    * way the listener looks again until the triggers are there.
    */
   install?: boolean;
@@ -136,12 +137,19 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const lockTimeout = Math.max(1, Math.min(1000, Math.floor((heartbeat?.timeout ?? Infinity) / 4)));
   let beat: ReturnType<typeof setTimeout> | undefined;
 
+  interface Listening {
+    done: Promise<void>;
+    active: boolean;
+    /** The check of the triggers, for the readers of the table: none when only the channel is read. */
+    check?: { done: Promise<void>; over: boolean } | undefined;
+  }
+
   /** Connections whose loss was reported to the readers. */
   const reported = new WeakSet<ListenClient>();
   /** Answers each connection still owes. */
   const waiting = new WeakMap<ListenClient, number>();
   /** The channels each connection LISTENs to: `active` once PostgreSQL has answered. */
-  const listening = new WeakMap<ListenClient, Map<string, { done: Promise<void>; active: boolean }>>();
+  const listening = new WeakMap<ListenClient, Map<string, Listening>>();
 
   const inHeartbeat = <T>(answer: Promise<T>) =>
     inTime(answer, heartbeat?.timeout, "The PostgreSQL listener connection does not answer");
@@ -206,7 +214,10 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       if (lostFor !== undefined) throw lostFor;
       const c = makeClient();
       c.on("notification", (msg) => {
-        if (client === c) dispatch(msg.channel, msg.payload, channels.active, channels.notify);
+        if (client !== c) return;
+        // Without all its triggers, a table that tells one write may be silent on the next: its readers keep the error.
+        const kept = untold.has(msg.channel) ? readersOf(msg.channel) : () => false;
+        dispatch(msg.channel, msg.payload, channels.active, (name) => kept(name) || channels.notify(name));
       });
       c.on("error", (err) => lost(c, err));
       try {
@@ -239,11 +250,13 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   const tables = new Map<string, TableRef>();
   /** The channels read whose table does not have its triggers, and why. */
   const untold = new Map<string, unknown>();
+  /** Chooses the readers of the table of a channel, not those of the channel itself. */
+  const readersOf = (channel: string) => (name: string) => name !== channel && listenedChannel(name) === channel;
+  const isTableRead = (channel: string) => channels.active().some(readersOf(channel));
 
   /** Checks that the table of a channel has its triggers, or installs them. */
   const checkTriggers = async (c: ListenClient, channel: string) => {
-    const table = tables.get(channel);
-    if (table === undefined) return; // a raw channel
+    const table = tables.get(channel)!;
     const [triggers] = (await ask(c, triggersSql(table))).rows as [Triggers];
     if (triggers.complete && (triggers.current || !config.install)) return;
     const name = displayName(table);
@@ -255,17 +268,32 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     await ask(c, installSql(table, lockTimeout));
   };
 
-  /** The same, for a channel being LISTENed to: only the loss of the connection is an error here. */
-  const ensureTriggers = async (c: ListenClient, channel: string) => {
-    try {
-      await checkTriggers(c, channel);
-      untold.delete(channel);
-    } catch (err) {
-      if (client !== c) throw err;
-      if (!isRead(channel)) return;
-      untold.set(channel, err);
+  /**
+   * The same, once for all the readers of a table, whose channel is LISTENed to: only the loss of
+   * the connection is an error here.
+   */
+  const ensureTriggers = (c: ListenClient, channel: string): Promise<void> => {
+    const entry = listening.get(c)?.get(channel);
+    if (!entry) return Promise.resolve(); // its last reader left
+    if (entry.check) return entry.check.done;
+    const check = { over: false, done: Promise.resolve() };
+    entry.check = check;
+    check.done = (async () => {
+      let missing: { err: unknown } | undefined;
+      try {
+        await checkTriggers(c, channel);
+      } catch (err) {
+        if (client !== c) throw err;
+        missing = { err };
+      }
+      // Of a connection replaced meanwhile, or for readers that left: says nothing of the present.
+      if (client !== c || entry.check !== check) return;
+      check.over = true;
+      if (!missing) return void untold.delete(channel);
+      untold.set(channel, missing.err);
       repair.schedule();
-    }
+    })();
+    return check.done;
   };
 
   /** Looks again at the tables without their triggers. The other tables are not concerned. */
@@ -279,7 +307,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
         if (client === c && untold.has(channel)) untold.set(channel, err);
         continue;
       }
-      if (client === c && untold.delete(channel)) channels.recover((name) => listenedChannel(name) === channel);
+      if (client === c && untold.delete(channel)) channels.recover(readersOf(channel));
     }
     if (untold.size > 0) throw new Error("Tables still have no triggers");
   }, config.reconnect || {});
@@ -296,12 +324,11 @@ export function createPgListener(config: PgListenerConfig): PgListener {
     const forget = () => {
       if (all.get(channel) === entry) all.delete(channel);
     };
-    const entry = { active: false, done: Promise.resolve() };
+    const entry: Listening = { active: false, done: Promise.resolve() };
     all.set(channel, entry);
     entry.done = (async () => {
       try {
         await ask(c, `LISTEN ${quoteIdent(channel)}`);
-        await ensureTriggers(c, channel);
       } catch (err) {
         forget();
         throw err;
@@ -325,22 +352,25 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       if (todo.length === 0) break;
       for (const name of todo) {
         await listen(c, name);
+        if (isTableRead(name)) await ensureTriggers(c, name);
         listened.add(name);
       }
     }
     // Lost again meanwhile: the readers keep the error, and the next attempt waits longer.
     if (client !== c) throw new Error("The PostgreSQL listener connection was lost again");
-    channels.recover((name) => !untold.has(listenedChannel(name)));
-    for (const [channel, err] of untold) channels.fail(err, (name) => listenedChannel(name) === channel);
+    channels.recover((name) => !untold.has(listenedChannel(name)) || listenedChannel(name) === name);
+    for (const [channel, err] of untold) channels.fail(err, readersOf(channel));
   }, config.reconnect || {});
 
   const channels = createChannels(
     {
       start(name) {
         const channel = listenedChannel(name);
+        const ofTable = name !== channel;
+        const known = client && listening.get(client)?.get(channel);
         // Already heard, for another value: nothing was missed, the readers need not run again.
-        if (client && listening.get(client)?.get(channel)?.active) {
-          if (untold.has(channel)) throw untold.get(channel);
+        if (known?.active && (!ofTable || known.check?.over)) {
+          if (ofTable && untold.has(channel)) throw untold.get(channel);
           return;
         }
         return (async () => {
@@ -350,6 +380,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
             c = client; // set at once: known even if it is lost before it is connected
             c = await connected;
             await listen(c, channel);
+            if (ofTable) await ensureTriggers(c, channel);
           } catch (err) {
             // Lost meanwhile: the readers were told then, and the reconnection LISTENs to this
             // channel too. A late answer of the old connection must not fail them again.
@@ -357,16 +388,19 @@ export function createPgListener(config: PgListenerConfig): PgListener {
             if (canReconnect && !closed) retry.schedule(); // the error reaches the readers meanwhile
             throw err;
           }
-          if (untold.has(channel)) throw untold.get(channel);
+          if (ofTable && untold.has(channel)) throw untold.get(channel);
         })();
       },
       async stop(name) {
         if (channels.active().length === 0) retry.cancel();
         const channel = listenedChannel(name);
-        if (isRead(channel)) return;
-        untold.delete(channel);
-        if (untold.size === 0) repair.cancel();
-        if (!client) return;
+        const entry = client && listening.get(client)?.get(channel);
+        if (!isTableRead(channel)) {
+          if (entry) entry.check = undefined; // for the next readers to come
+          untold.delete(channel);
+          if (untold.size === 0) repair.cancel();
+        }
+        if (!client || isRead(channel)) return;
         listening.get(client)?.delete(channel);
         await ask(client, `UNLISTEN ${quoteIdent(channel)}`);
       },
@@ -377,7 +411,7 @@ export function createPgListener(config: PgListenerConfig): PgListener {
   return {
     table<T extends TableRef>(table: T, options?: { by: ColumnRef; value: ColumnValue }) {
       const channel = channelFor(table);
-      const name = options ? valueReaders(table, options.by, options.value) : channel;
+      const name = options ? valueReaders(table, options.by, options.value) : tableReaders(table);
       tables.set(channel, table);
       return tableAccessor(table, channels.channel(name));
     },
