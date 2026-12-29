@@ -1,5 +1,22 @@
 # @reactivly/core
 
+## 0.13.0
+
+### Minor Changes
+
+- dc99000: `useLiveInfinite(live.feed, { cursor, pageSize })`: a long list followed page by page, for an infinite scroll. Every page is
+  live, new rows go to the top, and a row inserted or deleted anywhere makes no gap and no duplicate. The procedure takes
+  `after` and `before` in its input. Without React, `createLiveInfiniteStore` from `@reactivly/core/client`.
+- 8c62528: `createPgListener({ connectionString, install: true })` creates the triggers of a table when its first reader finds them
+  missing or older than this version: no migration to write. The role needs `TRIGGER` on the table and `CREATE` on its schema,
+  and to own the function of the triggers to replace an older version.
+
+  Without `install`, the readers of a table without its triggers now get an error, instead of data that never changed. They
+  recover once the migration has run.
+
+  `notifyTriggerSql` replaces the triggers without blocking the reads, and needs PostgreSQL 14. The `query` of a
+  `ListenClient` must return the rows.
+
 ## 0.12.0
 
 ### Minor Changes
