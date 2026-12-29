@@ -13,12 +13,16 @@ class FakeClient implements ListenClient {
   queries: string[] = [];
   connects = 0;
   ended = false;
+  /** Replaces what a query does. */
+  asked?: (sql: string) => Promise<void>;
   private handlers: Record<string, ((arg: unknown) => void)[]> = {};
   async connect() {
     this.connects++;
   }
   async query(sql: string) {
-    this.queries.push(sql);
+    if (this.asked) await this.asked(sql);
+    else if (!sql.includes("pg_trigger")) this.queries.push(sql);
+    return { rows: [{ found: true, complete: true, current: true }] }; // every table has its triggers
   }
   on(event: string, listener: (arg: never) => void) {
     (this.handlers[event] ??= []).push(listener as (arg: unknown) => void);
@@ -364,7 +368,7 @@ describe("createPgListener", () => {
         const c = pool.make();
         if (++n === 2) {
           // The second connection fails during its LISTEN, the next ones are refused.
-          c.query = async (sql) => {
+          c.asked = async (sql) => {
             c.queries.push(sql);
             pool.state.refuse = 100;
             c.fail(new Error("lost again"));
@@ -435,7 +439,7 @@ describe("createPgListener", () => {
       client: () => {
         const c = pool.make();
         if (++n > 1)
-          c.query = async (sql) => {
+          c.asked = async (sql) => {
             c.queries.push(sql);
             c.fail(new Error("lost again"));
           };
@@ -518,7 +522,7 @@ describe("createPgListener", () => {
     const pings = (c: FakeClient) => c.queries.filter((q) => q === "SELECT 1").length;
     /** The connection stays open, but nothing answers any more. */
     const mute = (c: FakeClient) => {
-      c.query = async (sql) => {
+      c.asked = async (sql) => {
         c.queries.push(sql);
         await new Promise(() => {});
       };
@@ -744,7 +748,7 @@ describe("createPgListener", () => {
       await settle();
       const first = pool.last();
       let blocked = false;
-      first.query = async (sql) => {
+      first.asked = async (sql) => {
         first.queries.push(sql);
         if (sql !== "SELECT 1" || blocked) return;
         blocked = true;

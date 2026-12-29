@@ -70,7 +70,7 @@ export function Items() {
 ```
 
 With Postgres, each table needs [a trigger](https://github.com/reactivly/reactivly/blob/main/docs/sources.md#createpglistenerconfig--reactivlycorepg), created once in a
-migration. [Getting started](https://github.com/reactivly/reactivly/blob/main/docs/getting-started.md) goes through it all, with tRPC and with oRPC.
+migration, or by the listener itself with `install: true`. [Getting started](https://github.com/reactivly/reactivly/blob/main/docs/getting-started.md) goes through it all, with tRPC and with oRPC.
 
 ## Documentation
 

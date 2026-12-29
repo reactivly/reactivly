@@ -22,8 +22,24 @@ The table needs a trigger to tell what is written. `notifyTriggerSql(table)` ret
 migration. It serves every query, whatever columns they follow, and stays the same when columns are added or renamed.
 `channelFor(table)` gives the channel name, `<table>_changes`. A table of a schema is `"chat.messages"`, or a
 Drizzle table of `pgSchema("chat")`: its channel is `chat.<table>_changes`. Give the schema both in the migration and in
-`listener.table()`, or in neither: `"chat.messages"` and `"messages"` are two channels, and the writes would be missed
-without an error.
+`listener.table()`, or in neither: `"chat.messages"` and `"messages"` are two channels.
+
+The readers of a table without its triggers get an error. The listener looks again, at most every 10 s, and they recover
+once the migration has run. Needs PostgreSQL 14.
+
+### Without a migration
+
+```ts
+const listener = createPgListener({ connectionString, install: true });
+```
+
+The first reader of a table creates its triggers when they are missing, or replaces those of an older version of
+reactivly. After that, a server reads the catalog once per table and per connection, and changes nothing. The triggers
+are never dropped: without a reader they cost little, and another server may be listening.
+
+- The role of the connection needs `TRIGGER` on the table and `CREATE` on its schema: suited to an application that connects with the role of its migrations. Otherwise, its readers get the error of PostgreSQL.
+- Creating the triggers waits for the writes in progress on the table, and new writes queue behind it; reads go on. It gives up after 1 s (a quarter of the `heartbeat` timeout if that is shorter), gives the error to the readers, then tries again.
+- A trigger you disabled counts as missing, and is enabled again.
 
 ### Only the rows of one user, or one room
 
