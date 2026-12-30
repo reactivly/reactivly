@@ -63,6 +63,7 @@ devtools?.inspect();
 - **Names**: the `name` option of `createLiveQuery` and `createLiveTask`, or the name of the function. An arrow function given directly has none: its file and line are shown, `queries.ts:12("alice")`. In a bundle, start Node with `--enable-source-maps` or give names.
 - Enable it before the tasks are created: put the call in a file imported first. For the queries, before the first one is read is enough.
 - `sources` is what the query listens to, or the source of the task. A table missing there was not read before the first `await`. One still at `changes: 0` after you wrote to it was not notified: `by` names another value, for example.
+- `messages[*]`: the readers of long or structured values of a PostgreSQL table, which run together, at each write ([sources](sources.md#only-the-rows-of-one-user-or-one-room)).
 - `<- signal`: a signal, a store or a memo changed. The devtools only know the names of tables, channels, files and live queries.
 - `log` receives each run (`{ kind, name, run, causes, duration, error }`) instead of the console; `false` for none. `stop()` turns everything off.
 - Arguments of queries are shown: keep it, and what `inspect()` returns, off production and public routes.

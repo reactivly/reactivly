@@ -76,6 +76,8 @@ interface Source extends InspectedSource {
 
 interface Entry extends Inspected {
   sources: Source[];
+  /** Changed since the last run started, and maybe not read any more: a task reads its source before it runs. */
+  moved: Set<Source>;
   startedAt: number;
 }
 
@@ -116,10 +118,13 @@ export function enableDevtools(options: DevtoolsOptions = {}): Devtools {
     let entry = entries.get(subject);
     if (!entry) {
       const { kind } = subject;
-      entry = { kind, name: nameOf(subject), status: "waiting", runs: 0, errors: 0, duration: undefined, sources: [], startedAt: 0 };
+      entry = { kind, name: nameOf(subject), status: "waiting", runs: 0, errors: 0, duration: undefined, sources: [], moved: new Set(), startedAt: 0 };
       entries.set(subject, entry);
     }
     return entry;
+  };
+  const keepMoved = ({ sources, moved, startedAt }: Entry) => {
+    for (const source of sources) if (source.at > startedAt) moved.add(source);
   };
   /** Gives `entry` the sources read from now on, until the function returned is called. */
   const collect = (entry: Entry) => {
@@ -127,6 +132,7 @@ export function enableDevtools(options: DevtoolsOptions = {}): Devtools {
     const mine = (reads = new Set<Source>());
     return () => {
       reads = outer;
+      keepMoved(entry);
       entry.sources = [...mine];
       touch();
     };
@@ -153,16 +159,16 @@ export function enableDevtools(options: DevtoolsOptions = {}): Devtools {
     follow: (task) => collect(entryOf(task)),
     run(subject, why) {
       const entry = entryOf(subject);
-      const { startedAt, kind, name } = entry;
+      const { kind, name, moved } = entry;
+      keepMoved(entry);
       const run = ++entry.runs;
       const causes =
         run === 1
           ? [kind === "task" ? "first run" : "first read"]
           : why
             ? [why]
-            : entry.sources
-                .filter((source) => source.at > startedAt)
-                .map(({ name, why }) => (why ? `${name} (${why})` : name));
+            : [...moved].map(({ name, why }) => (why ? `${name} (${why})` : name));
+      moved.clear();
       entry.status = "running";
       entry.startedAt = ++clock;
       const started = performance.now();
@@ -215,13 +221,9 @@ export function enableDevtools(options: DevtoolsOptions = {}): Devtools {
   };
 }
 
-/** A failing `log` or listener must not change what the queries do. */
-function safely(call: () => void) {
-  try {
-    call();
-  } catch (error) {
-    console.error(error);
-  }
+/** A failing `log` or listener, async or not, must not change what the queries do. */
+function safely(call: () => unknown) {
+  void (async () => call())().catch((error: unknown) => console.error(error));
 }
 
 function print(event: RunEvent) {
@@ -241,7 +243,14 @@ function nameOf({ kind, name, args }: Subject): string {
 }
 
 /** `queries.ts:12`: where an error was created, the functions of the library left out. */
-function placeOf({ stack = "" }: Error): string | undefined {
+function placeOf(error: Error): string | undefined {
+  let stack: unknown;
+  try {
+    stack = error.stack;
+  } catch {
+    // An `Error.prepareStackTrace` of the application, that fails, or does not return a text.
+  }
+  if (typeof stack !== "string") return undefined;
   const frames = stack.split("\n").flatMap((line) => {
     // "    at name (path:12:5)" or "    at path:12:5"; a dev server may add "?t=123" to the path.
     const [, path, at] = /^\s*at (?:.*? \()?(.+?)(?:\?[^/\\]*)?:(\d+):\d+\)?$/.exec(line) ?? [];

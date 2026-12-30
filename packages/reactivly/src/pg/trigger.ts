@@ -44,7 +44,7 @@ const md5 = (text: string) => createHash("md5").update(text).digest("hex");
 /** `name`, or a hash of it when it is too long. */
 const fit = (name: string) => (Buffer.byteLength(name) <= MAX_NAME ? name : `reactivly:${md5(name)}`);
 
-export const columnName = (column: ColumnRef): string => {
+const columnName = (column: ColumnRef): string => {
   const name = typeof column === "string" ? column : column?.name;
   if (typeof name !== "string" || !name) throw new TypeError("Expected a column name or a Drizzle column");
   return name;
@@ -96,6 +96,12 @@ export function valueReaders(table: TableRef, column: ColumnRef, value: ColumnVa
       : md5(`${length(name)}:${name}${text}`).slice(0, HASH);
   return valueName(channelFor(table), hash);
 }
+
+/** How the devtools show the readers of a value. Those of long and structured values are together. */
+export const valueLabel = (table: TableRef, column: ColumnRef, value: ColumnValue) =>
+  valueReaders(table, column, value) === valueName(channelFor(table), LONG)
+    ? `${displayName(table)}[*]`
+    : `${displayName(table)}[${columnName(column)}=${String(value)}]`;
 
 /** The channel to LISTEN to for a name of readers. */
 export const listenedChannel = (name: string) => (name.startsWith(SEPARATOR) ? name.split(SEPARATOR)[1]! : name);

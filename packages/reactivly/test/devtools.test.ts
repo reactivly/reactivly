@@ -2,6 +2,7 @@ import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemo, createRoot, createSignal } from "@solidjs/signals";
+import { pgSchema, text } from "drizzle-orm/pg-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { enableDevtools, type Devtools, type DevtoolsOptions, type RunEvent } from "../src/devtools/index.js";
 import type { RunHook } from "../src/core/devtools.js";
@@ -265,6 +266,43 @@ describe("enableDevtools", () => {
     enable({ log: false }); // again
   });
 
+  it("a log or a listener that rejects does not stop the process", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    enable({ log: () => Promise.reject(new Error("log")) });
+    devtools!.onChange(() => Promise.reject(new Error("listener")));
+    const query = createLiveQuery(async () => 1);
+    expect(await follow(() => query()).next()).toBe(1);
+    await settle(10); // an unhandled rejection fails the tests
+    expect(error.mock.calls.map(([e]) => (e as Error).message)).toEqual(expect.arrayContaining(["log", "listener"]));
+  });
+
+  it.each([
+    ["returns the frames", (_: Error, frames: unknown) => frames],
+    ["fails", () => { throw new Error("prepareStackTrace"); }],
+  ])("an Error.prepareStackTrace that %s changes nothing for the readers", async (_, prepare) => {
+    const { events } = enable();
+    const query = createLiveQuery(async () => 1);
+    const previous = Error.prepareStackTrace;
+    Error.prepareStackTrace = prepare;
+    let read;
+    try {
+      read = follow(() => query()).next();
+    } finally {
+      Error.prepareStackTrace = previous;
+    }
+    expect(await read).toBe(1);
+    expect(events[0]!.name).toBe("query()");
+  });
+
+  it("names a table of a schema, as PostgreSQL does", async () => {
+    enable();
+    const source = createTestSource();
+    const messages = pgSchema("chat").table("messages", { owner: text() });
+    const query = createLiveQuery(async () => void [source.table(messages)(), source.table(messages, { by: messages.owner, value: "a" })()]);
+    await follow(() => query()).next();
+    expect(devtools!.inspect()[0]!.sources.map((s) => s.name)).toEqual(["chat.messages", "chat.messages[owner=a]"]);
+  });
+
   it("a failing log changes nothing for the readers", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     enable({ log: () => { throw new Error("log"); } });
@@ -321,6 +359,21 @@ describe("the tasks", () => {
     await task.stop();
     await settle();
     expect(devtools!.inspect()).toEqual([]);
+  });
+
+  it("a source that changed is the cause, even if it is not read any more", async () => {
+    const { why } = enable();
+    const source = createTestSource();
+    const [which, setWhich] = createSignal("before");
+    add(createLiveTask(() => source.table(which())(), () => {}, { name: "task" }));
+    await until(() => why().length === 1);
+    setWhich("after");
+    source.change("before");
+    await until(() => why().length === 2);
+    source.change("after");
+    await until(() => why().length === 3);
+    expect(why().slice(1)).toEqual(["task 2 <- before", "task 3 <- after"]);
+    expect(devtools!.inspect()[0]!.sources).toEqual([{ name: "after", changes: 1 }]);
   });
 
   it("a change before the next attempt is the cause, not the retry", async () => {
@@ -468,7 +521,13 @@ describe("enableDevtools, with PostgreSQL", () => {
       "all() <- messages",
       'inbox("alice") <- messages[owner_id=alice]',
     ]);
+    const structured = createLiveQuery(
+      async (value: string) => (listener.table("messages", { by: "owner_id", value })(), count("messages")),
+      { name: "structured" }
+    );
+    await Promise.all([follow(() => structured("[1]")).next(), follow(() => structured("[2]")).next()]);
     const sources = devtools!.inspect().flatMap((q) => q.sources);
+    expect(sources.filter((s) => s.name === "messages[*]")).toHaveLength(2); // they run together
     expect(sources).toContainEqual({ name: "messages[owner_id=alice]", changes: 1 });
     expect(sources).toContainEqual({ name: "messages[owner_id=bob]", changes: 0 });
     expect(sources).toContainEqual({ name: "forgotten", changes: 0 });
