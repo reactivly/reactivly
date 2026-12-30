@@ -132,7 +132,8 @@ export function enableDevtools(options: DevtoolsOptions = {}): Devtools {
     const mine = (reads = new Set<Source>());
     return () => {
       reads = outer;
-      keepMoved(entry);
+      // The source of a task is read before its run, which has yet to tell what changed.
+      if (entry.kind === "task") keepMoved(entry);
       entry.sources = [...mine];
       touch();
     };

@@ -215,6 +215,29 @@ describe("enableDevtools", () => {
     expect(devtools!.inspect()[0]!.name).toBe(name);
   });
 
+  it("a source no longer read is not a cause of the next runs", async () => {
+    const { why } = enable();
+    const source = createTestSource();
+    follow(() => source.table("after")()); // observed by another reader
+    let which = "before";
+    const query = createLiveQuery(
+      async () => {
+        source.table(which)();
+        if (which === "after") source.change("before"); // during the run that stops reading it
+      },
+      { name: "query" }
+    );
+    follow(() => query());
+    await until(() => why().length === 1);
+    which = "after";
+    source.change("before");
+    await until(() => why().length === 2);
+    await settle(20);
+    source.change("after");
+    await until(() => why().length === 3);
+    expect(why().slice(1)).toEqual(["query() 2 <- before", "query() 3 <- after"]);
+  });
+
   it("a query read again with the same content is not a cause", async () => {
     const { why } = enable();
     const source = createTestSource();
