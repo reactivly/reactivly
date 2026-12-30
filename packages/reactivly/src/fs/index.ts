@@ -1,6 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createMemo, from, type Accessor } from "@solidjs/signals";
+import { devtools } from "../shared/devtools.js";
 import { createRetry, type ReconnectOptions } from "../shared/retry.js";
 
 export type { ReconnectOptions };
@@ -42,12 +43,14 @@ export function watchFile(path: string, options: WatchFileOptions = {}): Accesso
         let timer: NodeJS.Timeout | undefined;
         let latestRead = 0;
         let closed = false;
+        let loaded = false;
 
         const failed = (err: unknown) => {
           if (closed) return;
           // Reads and change events from before the failure must not clear it.
           latestRead++;
           clearTimeout(timer);
+          devtools()?.changed(content, "failed");
           next({ error: err });
           watcher?.close();
           watcher = undefined;
@@ -58,8 +61,11 @@ export function watchFile(path: string, options: WatchFileOptions = {}): Accesso
         const load = async () => {
           const id = ++latestRead;
           try {
-            const content = await readFile(path, { encoding });
-            if (!closed && id === latestRead) next({ content });
+            const text = await readFile(path, { encoding });
+            if (closed || id !== latestRead) return;
+            devtools()?.changed(content, loaded ? undefined : "loaded");
+            loaded = true;
+            next({ content: text });
           } catch (err) {
             if (!closed && id === latestRead) throw err;
           }
@@ -108,7 +114,7 @@ export function watchFile(path: string, options: WatchFileOptions = {}): Accesso
     { lazy: true }
   );
 
-  return createMemo(
+  const content = createMemo(
     () => {
       const state = source();
       if ("error" in state) throw state.error;
@@ -116,4 +122,8 @@ export function watchFile(path: string, options: WatchFileOptions = {}): Accesso
     },
     { lazy: true }
   );
+  return () => {
+    devtools()?.read(content, path);
+    return content();
+  };
 }

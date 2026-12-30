@@ -72,6 +72,13 @@ export default tseslint.config(
     ]),
   },
   {
+    // The devtools: the other entries report to a global, they do not import each other.
+    files: ["packages/reactivly/src/devtools/**/*.ts"],
+    rules: restrict([
+      { group: ["*", "**", "../*", "../**", "./*"], allowTypeImports: true, message: "@reactivly/core/devtools only imports types." },
+    ]),
+  },
+  {
     // The ESLint plugin: loaded by ESLint, it imports nothing at all.
     files: ["packages/reactivly/src/eslint/**/*.ts"],
     rules: restrict([

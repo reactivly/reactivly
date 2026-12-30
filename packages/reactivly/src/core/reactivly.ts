@@ -5,9 +5,9 @@ import { createLiveTask, type LiveTaskOptions } from "./task.js";
 /** The defaults of each function: those of one never apply to another. */
 export interface ReactivlyOptions {
   /** For `createLiveQuery`. */
-  query?: LiveQueryOptions;
+  query?: Omit<LiveQueryOptions, "name">;
   /** For `createLiveTask`. */
-  task?: LiveTaskOptions;
+  task?: Omit<LiveTaskOptions, "name">;
   /** For `live` and `liveStream`. */
   live?: LiveOptions;
 }
@@ -44,6 +44,7 @@ const merge = (base: LiveQueryOptions, own: LiveQueryOptions | LiveTaskOptions =
   ({
     retry: mergeRetry(base.retry, own.retry),
     onError: own.onError ?? base.onError,
+    name: own.name,
   }) satisfies Record<keyof LiveQueryOptions | keyof LiveTaskOptions, unknown>;
 
 /**

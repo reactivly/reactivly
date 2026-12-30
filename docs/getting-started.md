@@ -154,5 +154,6 @@ One package, split into sub-paths. You only load what you import:
 | `@reactivly/core/client` | — (browser or any runtime: no Node, no Solid) |
 | `@reactivly/core/react` | `react` |
 | `@reactivly/core/testing` | `@solidjs/signals` (for your tests only) |
+| `@reactivly/core/devtools` | — (for development) |
 
 `pg`, `@vlasky/zongji` and `react` are optional peer dependencies; zongji is only loaded when a binlog listener starts. The entry `@reactivly/core` never imports a sub-path, and sub-paths never import each other, except `react` and `testing`, which build on `client`. The client sub-paths only import types from the core: nothing of Node or Solid reaches the browser.

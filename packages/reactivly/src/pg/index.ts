@@ -9,6 +9,7 @@ import {
   notifyTriggerSql,
   tableReaders,
   triggersSql,
+  valueLabel,
   valueReaders,
   type ColumnRef,
   type ColumnValue,
@@ -437,9 +438,10 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       const channel = channelFor(table);
       const name = options ? valueReaders(table, options.by, options.value) : tableReaders(table);
       tables.set(channel, table);
-      return tableAccessor(table, channels.channel(name));
+      const label = options ? valueLabel(table, options.by, options.value) : displayName(table);
+      return tableAccessor(table, channels.channel(name, label));
     },
-    channel: channels.channel,
+    channel: (name) => channels.channel(name),
     stats: channels.stats,
     async close() {
       closed = true;

@@ -9,6 +9,7 @@ import {
   untrack,
   type Accessor,
 } from "@solidjs/signals";
+import { devtools, nameFor, type Run, type Subject } from "./devtools.js";
 import { originalError, tell } from "./errors.js";
 import { sameResult } from "./patch.js";
 import { createRunner, type RetryOptions } from "./runner.js";
@@ -55,6 +56,8 @@ export interface LiveQueryOptions {
    * Does not change what the readers get.
    */
   onError?: (error: unknown) => void;
+  /** Shown by `@reactivly/core/devtools`. Defaults to the name of the function, or its file and line. */
+  name?: string;
 }
 
 type State<T> =
@@ -99,13 +102,14 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
+  const name = nameFor(options.name, fn);
   return markLiveQuery((...args: A): T => {
     const key = keyOf(args);
     let member = members.get(key);
     if (!member) {
       // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
       const call = () => withWaiting(undefined, () => fn(...args));
-      member = createMember(call, options, () => members.delete(key));
+      member = createMember(call, { kind: "query", name, args }, options, () => members.delete(key));
       members.set(key, member);
     }
     return member.read();
@@ -113,7 +117,7 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
 }
 
 /** The query for one value of its arguments: runs while someone reads it, for all its readers. */
-function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, released: () => void): Member<T> {
+function createMember<T>(call: () => Promise<T> | T, self: Subject, options: LiveQueryOptions, released: () => void): Member<T> {
   const { onError, retry } = options;
   const { attempts = Infinity } = typeof retry === "object" ? retry : {};
 
@@ -133,8 +137,13 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
         },
       }
     );
+    let shown: State<T> = { status: "loading" };
     const publish = (next: State<T>) => {
-      if (!disposed) setState(next);
+      if (disposed) return;
+      // The same value changes nothing for the queries and tasks that read this one.
+      if (shown.status !== "ready" || next.status !== "ready" || !Object.is(shown.value, next.value))
+        devtools()?.changed(self, shown.status === "loading" && next.status === "ready" ? "loaded" : undefined);
+      setState((shown = next));
     };
 
     let last: { current: T } | undefined;
@@ -143,14 +152,21 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
     /** Given to `onError` when a source went down during a run: the next run fails with it too. */
     let sourceError: { error: unknown } | undefined;
 
+    let inspected: Run | undefined;
+    /** The next run is a retry, unless something changes before. */
+    let retrying = false;
     const tracker = createTracker({
       running: () => runner.running,
-      changed: () => runner.request(),
+      changed: () => {
+        retrying = false;
+        runner.request();
+      },
       // A change too: the query runs, and its readers get the error with the last value.
       failed: (thrown) => {
         if (disposed) return;
         const error = originalError(thrown);
         const { running } = runner;
+        retrying = false;
         runner.request();
         if (!running) return;
         if (onError && (!sourceError || sourceError.error !== error)) {
@@ -168,12 +184,21 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
     const runner = createRunner<T>({
       start: () => {
         sourceDown = false;
-        return tracker.call(call);
+        return tracker.call(() => {
+          inspected = devtools()?.run(self, retrying ? "retry" : undefined);
+          retrying = false;
+          try {
+            return call();
+          } finally {
+            inspected?.tracked();
+          }
+        });
       },
       retry,
       onError,
       counters,
       succeeded: (value) => {
+        inspected?.end();
         if (!runner.dirty) sourceError = undefined;
         // Same content (a write that changes nothing here): the previous value keeps its
         // reference, so no reader sees a change. Compared once, for all of them.
@@ -181,14 +206,19 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
         last = { current: value };
         if (!sourceDown) publish({ status: "ready", value });
       },
-      postponed: (thrown) =>
-        thrown instanceof NotReadyError ? () => tracker.wait(thrown, call, wake) : undefined,
+      postponed: (thrown) => {
+        if (!(thrown instanceof NotReadyError)) return undefined;
+        inspected?.waiting();
+        return () => tracker.wait(thrown, call, wake);
+      },
       silent: (error) => {
         if (!sourceError || sourceError.error !== error) return false;
         sourceError = undefined; // told when it happened
         return true;
       },
       failed: (error, failures) => {
+        inspected?.end({ error });
+        retrying = failures > 0 && !runner.dirty;
         if (!sourceDown && (failures === 0 || failures >= attempts))
           publish({ status: "error", error, value: last });
       },
@@ -197,6 +227,7 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
     onCleanup(() => {
       counters.queries--;
       disposed = true;
+      devtools()?.released(self);
       runner.stop();
       released();
     });
@@ -206,6 +237,7 @@ function createMember<T>(call: () => Promise<T> | T, options: LiveQueryOptions, 
     return {
       read: () => {
         idle = false;
+        devtools()?.read(self);
         if (untrack(state).status === "loading") reportWaiting();
         if (!insideLive()) return settled();
         // Read by `live()`: the state itself, never a pending promise. Not loaded yet: reported

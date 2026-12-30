@@ -41,6 +41,8 @@ const rules = {
   "./react": { forbid: [NODE, /^pg$/, /^drizzle-orm/, /^vue/], files: [/\/(pg|fs|sqlite|mysql|vue|core|shared)\//] },
   // The ESLint plugin imports nothing.
   "./eslint": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|client|react|vue|shared)\//] },
+  // The devtools: the others report to a global. Nothing imported at run time.
+  "./devtools": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|client|react|vue|shared|testing|eslint)\//] },
   // Client sub-paths: no Node, no Solid, nothing from the core at run time (react and vue may use client).
   "./client": { forbid: [/./], files: [/\/(core|pg|fs|sqlite|mysql|eslint|react|vue|shared)\//] },
   // Test tools: the core, the client and the shared code. No other entry may import them.
@@ -112,8 +114,9 @@ try {
        import reactivly from "${pkg.name}/eslint";
        import { applyLiveUpdate, liveStates } from "${pkg.name}/client";
        import { createTestSource, watchLive } from "${pkg.name}/testing";
+       import { enableDevtools } from "${pkg.name}/devtools";
        if (typeof reactivly.configs.recommended !== "object") throw new Error("bad eslint plugin");
-       if ([live, watchFile, createSqliteListener, createMysqlListener, applyLiveUpdate, liveStates, createTestSource, watchLive].some((f) => typeof f !== "function")) throw new Error("bad exports");
+       if ([live, watchFile, createSqliteListener, createMysqlListener, applyLiveUpdate, liveStates, createTestSource, watchLive, enableDevtools].some((f) => typeof f !== "function")) throw new Error("bad exports");
        let pgFailed = false;
        try { await import("@reactivly/core/pg"); } catch (e) { pgFailed = /pg/.test(String(e)); }
        if (!pgFailed) throw new Error("${pkg.name}/pg should require the pg peer");
