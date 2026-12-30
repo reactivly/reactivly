@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemo, createRoot, createSignal } from "@solidjs/signals";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { enableDevtools, type Devtools, type DevtoolsOptions, type QueryRunEvent } from "../src/devtools/index.js";
+import { enableDevtools, type Devtools, type DevtoolsOptions, type RunEvent } from "../src/devtools/index.js";
+import type { RunHook } from "../src/core/devtools.js";
 import { watchFile } from "../src/fs/index.js";
-import { createLiveQuery, createReactivly } from "../src/index.js";
+import { createLiveQuery, createLiveTask, createReactivly, type LiveTask } from "../src/index.js";
 import { createPgListener, notifyTriggerSql } from "../src/pg/index.js";
 import { createTestSource, watchLive } from "../src/testing/index.js";
 import { startPostgres } from "./helpers/postgres.js";
@@ -21,9 +22,9 @@ afterEach(async () => {
 });
 
 function enable(options?: DevtoolsOptions) {
-  const events: QueryRunEvent[] = [];
+  const events: RunEvent[] = [];
   devtools = enableDevtools({ log: (event) => events.push(event), ...options });
-  return { events, why: () => events.map((e) => `${e.query} ${e.run} <- ${e.causes.join(", ")}`) };
+  return { events, why: () => events.map((e) => `${e.name} ${e.run} <- ${e.causes.join(", ")}`) };
 }
 function follow<T>(read: () => T) {
   const watched = watchLive(read, { timeout: 4000 });
@@ -178,7 +179,54 @@ describe("enableDevtools", () => {
     }
     const query = createLiveQuery(ranking);
     await follow(() => query({ ids: Array(50).fill("abc"), big: 1n })).next();
-    expect(events[0]!.query).toMatch(/^ranking\(\{"ids":\["abc",.{60,70}…\)$/);
+    expect(events[0]!.name).toMatch(/^ranking\(\{"ids":\["abc",.{60,70}…\)$/);
+  });
+
+  it("names what has no name by its file and line", async () => {
+    const { events } = enable({});
+    const line = Number(/devtools\.test\.ts:(\d+):/.exec(new Error().stack!)![1]);
+    const query = createLiveQuery(async (id: number) => id);
+    const ofApp = createReactivly().createLiveQuery(async () => 1);
+    const tasks = [createLiveTask(() => 1, () => {}), createReactivly().createLiveTask(() => 1, () => {})];
+    for (const task of tasks) cleanups.push(() => task.stop());
+    await follow(() => query(7)).next();
+    await follow(() => ofApp()).next();
+    await settle();
+    expect(events.map((e) => e.name).sort()).toEqual([
+      `devtools.test.ts:${line + 1}(7)`,
+      `devtools.test.ts:${line + 2}()`,
+      `devtools.test.ts:${line + 3}`,
+      `devtools.test.ts:${line + 3}`,
+    ]);
+  });
+
+  it.each([
+    ["a Windows path with spaces", "    at C:\\my app (1)\\src\\queries.ts:12:5", "queries.ts:12()"],
+    ["a URL, with the query of a dev server", "    at async load (file:///app/(home)/queries.ts?t=17:12:5)", "queries.ts:12()"],
+    ["a bundle, where all is in one folder", "    at main (file:///lib/core/server.js:12:5)", "query()"],
+    ["no stack", undefined, "query()"],
+  ])("reads a place from %s", async (_, frame, name) => {
+    enable();
+    const error = new Error();
+    error.stack = frame && `Error\n    at createLiveQuery (file:///lib/core/query.js:1:1)\n    at Object.createLiveQuery (file:///lib/core/reactivly.js:1:1)\n${frame}`;
+    const hook = (globalThis as Record<symbol, unknown>)[Symbol.for("@reactivly/core/devtools")] as RunHook;
+    hook.run({ kind: "query", name: error, args: [] });
+    expect(devtools!.inspect()[0]!.name).toBe(name);
+  });
+
+  it("a query read again with the same content is not a cause", async () => {
+    const { why } = enable();
+    const source = createTestSource();
+    const inner = createLiveQuery(async () => (source.table("items")(), [1]), { name: "inner" });
+    const outer = createLiveQuery(async () => (source.table("other")(), inner()), { name: "outer" });
+    await follow(() => outer()).next();
+    await settle();
+    expect(why()).toContainEqual(expect.stringMatching(/^outer.* <- inner\(\) \(loaded\)$/));
+    source.change("items");
+    await until(() => why().at(-1) === "inner() 2 <- items");
+    source.change("other");
+    await until(() => why().at(-1)!.startsWith("outer"));
+    expect(why().at(-1)).toMatch(/^outer\(\) \d <- other$/);
   });
 
   it("keeps the name of a query of createReactivly", async () => {
@@ -186,7 +234,7 @@ describe("enableDevtools", () => {
     const app = createReactivly({ query: { retry: true } });
     const query = app.createLiveQuery(async () => 1, { name: "items" });
     await follow(() => query()).next();
-    expect(events[0]!.query).toBe("items()");
+    expect(events[0]!.name).toBe("items()");
   });
 
   it("a run that ends after stop() is not told", async () => {
@@ -223,6 +271,162 @@ describe("enableDevtools", () => {
     const query = createLiveQuery(async () => 1);
     expect(await follow(() => query()).next()).toBe(1);
     expect(error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the tasks", () => {
+  const add = (task: LiveTask) => (cleanups.push(() => task.stop()), task);
+
+  it("tells why each run took place", async () => {
+    const { why, events } = enable();
+    const source = createTestSource();
+    const [n, setN] = createSignal(0);
+    const steps: (() => unknown)[] = [
+      () => {},
+      () => { throw new Error("down"); }, // jobs
+      () => ({ again: 1 }), // retry
+      () => {}, // again
+    ];
+    const task = add(
+      createLiveTask(
+        () => (n(), source.table("jobs")()),
+        async () => {
+          source.table("read by the action")(); // not followed
+          return steps.shift()?.();
+        },
+        { name: "outbox", retry: { minDelay: 5 }, onError: () => {} }
+      )
+    );
+    await until(() => why().length === 1);
+    source.change("jobs");
+    await until(() => why().length === 4);
+    setN(1);
+    await until(() => why().length === 5);
+    source.fail(new Error("lost"));
+    await settle();
+    source.recover();
+    await until(() => why().length === 6);
+    expect(why()).toEqual([
+      "outbox 1 <- first run",
+      "outbox 2 <- jobs",
+      "outbox 3 <- retry",
+      "outbox 4 <- again",
+      "outbox 5 <- signal",
+      "outbox 6 <- jobs (reconnected)",
+    ]);
+    expect(events.map((e) => e.error)).toEqual([undefined, new Error("down"), undefined, undefined, undefined, undefined]);
+    expect(devtools!.inspect()).toEqual([
+      { kind: "task", name: "outbox", status: "ready", runs: 6, errors: 1, duration: expect.any(Number), sources: [{ name: "jobs", changes: 1 }] },
+    ]);
+    await task.stop();
+    await settle();
+    expect(devtools!.inspect()).toEqual([]);
+  });
+
+  it("a change before the next attempt is the cause, not the retry", async () => {
+    const { why } = enable();
+    const source = createTestSource();
+    let runs = 0;
+    const action = () => {
+      if (++runs === 1) throw new Error("down");
+    };
+    add(createLiveTask(source.table("jobs"), action, { retry: { minDelay: 60_000 }, onError: () => {} }));
+    await until(() => why().length === 1);
+    source.change("jobs");
+    await until(() => why().length === 2);
+    expect(why()[1]).toBe("action 2 <- jobs");
+  });
+
+  it("shows one that waits, one that runs until its end, and one interrupted without an error", async () => {
+    const { events } = enable();
+    const waiting = createRoot(() => createMemo(() => new Promise<number>(() => {})));
+    add(createLiveTask(waiting, () => {}, { name: "waits" }));
+    let end!: () => void;
+    const task = createLiveTask(
+      () => 1,
+      ({ signal }) => new Promise<void>((resolve) => (end = resolve)).then(() => signal.throwIfAborted()),
+      { name: "runs" }
+    );
+    await settle();
+    const status = () => devtools!.inspect().map((t) => `${t.name}: ${t.status}`);
+    expect(status()).toEqual(["waits: waiting", "runs: running"]);
+    const stopped = task.stop();
+    await settle();
+    expect(status()).toHaveLength(2);
+    end();
+    await stopped;
+    await settle();
+    expect(status()).toEqual(["waits: waiting"]);
+    expect(events).toHaveLength(1);
+    expect(events[0]).not.toHaveProperty("error");
+  });
+
+  it("a live query is one of its sources", async () => {
+    const { why } = enable();
+    const source = createTestSource();
+    let result = 0;
+    const due = createLiveQuery(async () => (source.table("jobs")(), ++result), { name: "due" });
+    add(createLiveTask(() => due(), () => {}, { name: "send" }));
+    await until(() => why().includes("send 1 <- first run"));
+    source.change("jobs");
+    await until(() => why().includes("send 2 <- due()"));
+    expect(devtools!.inspect().find((t) => t.name === "send")!.sources).toEqual([{ name: "due()", changes: 1 }]);
+  });
+});
+
+describe("onChange()", () => {
+  it("tells a run, a change of a source and a query released, grouped; not after it is stopped", async () => {
+    enable({ log: false });
+    const source = createTestSource();
+    const query = createLiveQuery(async () => (source.table("items")(), 1), { name: "items" });
+    const seen: string[] = [];
+    const off = devtools!.onChange(() => seen.push(devtools!.inspect().map((q) => `${q.runs} ${q.sources[0]?.changes}`).join()));
+    const watched = follow(() => query());
+    await watched.next();
+    await settle(10);
+    expect(seen.at(-1)).toBe("1 0");
+    seen.length = 0;
+    for (let i = 0; i < 50; i++) source.change("items");
+    await until(() => seen.at(-1)?.endsWith(" 50") === true);
+    expect(seen.length).toBeLessThan(10);
+    await watched.stop();
+    await until(() => seen.at(-1) === ""); // released
+    const { length } = seen;
+    off();
+    const again = follow(() => query());
+    await again.next();
+    await settle(10);
+    expect(seen).toHaveLength(length);
+  });
+
+  it("says nothing when nothing happens, nor once the devtools are stopped", async () => {
+    enable({ log: false });
+    const source = createTestSource();
+    const query = createLiveQuery(async () => (source.table("items")(), 1));
+    const listener = vi.fn();
+    devtools!.onChange(listener);
+    await settle(10);
+    expect(listener).not.toHaveBeenCalled();
+    await follow(() => query()).next();
+    await settle(10);
+    listener.mockClear();
+    source.change("items");
+    devtools!.stop(); // the call is waiting
+    await settle(10);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("a listener that fails changes nothing for the others", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    enable({ log: false });
+    const listener = vi.fn();
+    devtools!.onChange(() => { throw new Error("listener"); });
+    devtools!.onChange(listener);
+    const query = createLiveQuery(async () => 1);
+    expect(await follow(() => query()).next()).toBe(1);
+    await settle();
+    expect(listener).toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
   });
 });
 

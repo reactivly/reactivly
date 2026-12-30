@@ -1,4 +1,5 @@
 import { createEffect, createRoot, getOwner, NotReadyError, onCleanup, runWithOwner } from "@solidjs/signals";
+import { devtools, nameFor, type Subject } from "./devtools.js";
 import { originalError, tell } from "./errors.js";
 import { createRunner, type RetryOptions } from "./runner.js";
 import { taskCounters } from "./stats.js";
@@ -23,6 +24,8 @@ export interface LiveTaskOptions {
    * default, the error goes to the console.
    */
   onError?: (error: unknown) => void;
+  /** Shown by `@reactivly/core/devtools`. Defaults to the name of the action, or its file and line. */
+  name?: string;
 }
 
 /** What the action gets, in one object. */
@@ -94,6 +97,9 @@ export function createLiveTask<T>(
   options: LiveTaskOptions = {}
 ): LiveTask {
   const { retry, onError = logError } = options;
+  const self: Subject = { kind: "task", name: nameFor(options.name, action) };
+  /** For the devtools: why the next run starts, unless something changes before. */
+  let why: "retry" | "again" | undefined;
   let latest: { value: T } | undefined;
   let current: { ctrl: AbortController; done: Promise<void> } | undefined;
   let stopping: Promise<void> | undefined;
@@ -107,13 +113,19 @@ export function createLiveTask<T>(
     // Known before the action runs: it can call `stop()` at once.
     let end!: () => void;
     current = { ctrl, done: new Promise((resolve) => (end = resolve)) };
+    const inspected = devtools()?.run(self, why);
+    why = undefined;
     const done = (async () => {
       try {
-        return await action({ value, signal });
+        const result = await action({ value, signal });
+        inspected?.end();
+        return result;
       } catch (error) {
+        const interrupted = signal.aborted && isAbort(error, signal);
+        inspected?.end(interrupted ? undefined : { error: originalError(error) });
         if (!signal.aborted) throw error;
         // Interrupted, as asked. Anything else is still worth telling, but not retrying.
-        if (isAbort(error, signal)) return undefined;
+        if (interrupted) return undefined;
         taskCounters.errors++;
         tell(onError, originalError(error));
         return undefined;
@@ -131,7 +143,11 @@ export function createLiveTask<T>(
       throw new TypeError(`createLiveTask: \`again\` must be a number of ms, not ${String(again)}`);
     const wait = (ms: number) => {
       const step = Math.min(ms, MAX_TIMEOUT);
-      alarm = setTimeout(() => (ms > step ? wait(ms - step) : runner.request()), step);
+      alarm = setTimeout(() => {
+        if (ms > step) return wait(ms - step);
+        why = "again";
+        runner.request();
+      }, step);
     };
     wait(Math.max(again, MIN_AGAIN));
   };
@@ -142,7 +158,10 @@ export function createLiveTask<T>(
       tell(onError, error); // even a getter that throws, or a value without a text: nobody else would catch it
     }
   };
-  const runner = createRunner<unknown>({ start, succeeded, retry, onError, counters: taskCounters });
+  const failed = (_: unknown, failures: number) => {
+    if (failures > 0 && !runner.dirty) why = "retry";
+  };
+  const runner = createRunner<unknown>({ start, succeeded, failed, retry, onError, counters: taskCounters });
 
   let asked = false;
   /** After the update: the action can write signals, and `flush` them. */
@@ -151,6 +170,7 @@ export function createLiveTask<T>(
     asked = true;
     queueMicrotask(() => {
       asked = false;
+      why = undefined;
       if (latest) runner.request();
     });
   };
@@ -167,11 +187,14 @@ export function createLiveTask<T>(
     failure = { error };
   };
   const follow = () => {
+    const followed = devtools()?.follow(self);
     try {
       latest = { value: withWaiting(undefined, source) };
     } catch (thrown) {
       down(thrown);
       throw thrown;
+    } finally {
+      followed?.();
     }
     failure = undefined;
     ask();
@@ -197,6 +220,7 @@ export function createLiveTask<T>(
     runner.stop();
     dispose();
     current?.ctrl.abort();
+    void stopping.then(() => devtools()?.released(self));
     return stopping;
   };
   if (getOwner()) onCleanup(() => void stop());

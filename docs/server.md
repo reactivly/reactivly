@@ -97,7 +97,7 @@ A query shared by every reader, declared **at module level** and read like a sig
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
 - `options.onError(error)`: called once for each failed run, whatever the number of readers, to log ([errors](production.md#errors)).
-- `options.name`: shown by the [devtools](production.md#enabledevtoolsoptions--reactivlycoredevtools). Defaults to the name of the function.
+- `options.name`: shown by the [devtools](production.md#enabledevtoolsoptions--reactivlycoredevtools). Defaults to the name of the function, or its file and line.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts
@@ -182,6 +182,7 @@ await listener.close();
 - While the source is down or has no value yet, no run starts, retries included. It runs again when the source is back.
 - `retry: { minDelay, maxDelay, when }`: as for `createLiveQuery`, with the latest value of the source. `when(error)` returning `false` is a final refusal: the task waits for the next change, as without `retry`. There is no `attempts`, since no reader waits for the error. A row that always fails is retried forever: count its failures in the database, and leave it out.
 - `onError(error)`: called for each failed run, retried or not, and when the source fails. Without it, they go to the console.
+- `name`: shown by the [devtools](production.md#enabledevtoolsoptions--reactivlycoredevtools). Defaults to the name of the action, or its file and line.
 - `stop()` aborts `signal`, cancels the waiting retry or `again`, and resolves once the current run is over. Do not await it in the action itself. In a `createRoot`, the task also stops with the root. Closing the listener does not stop the task: a run planned with `again` would still take place.
 
 ### Work due at a known time

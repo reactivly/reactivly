@@ -9,7 +9,7 @@ import {
   untrack,
   type Accessor,
 } from "@solidjs/signals";
-import { devtools, type QueryRun } from "./devtools.js";
+import { devtools, nameFor, type Run, type Subject } from "./devtools.js";
 import { originalError, tell } from "./errors.js";
 import { sameResult } from "./patch.js";
 import { createRunner, type RetryOptions } from "./runner.js";
@@ -56,7 +56,7 @@ export interface LiveQueryOptions {
    * Does not change what the readers get.
    */
   onError?: (error: unknown) => void;
-  /** Shown by `@reactivly/core/devtools`. Defaults to the name of the function. */
+  /** Shown by `@reactivly/core/devtools`. Defaults to the name of the function, or its file and line. */
   name?: string;
 }
 
@@ -102,13 +102,14 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
         "a query declared per session is not shared. Pass what depends on the client as arguments.",
     );
   const members = new Map<string, Member<T>>();
+  const name = nameFor(options.name, fn);
   return markLiveQuery((...args: A): T => {
     const key = keyOf(args);
     let member = members.get(key);
     if (!member) {
       // Another live query read by this one suspends it, as in a memo: `live()` only sees this one.
       const call = () => withWaiting(undefined, () => fn(...args));
-      member = createMember(call, args, { ...options, name: options.name ?? fn.name }, () => members.delete(key));
+      member = createMember(call, { kind: "query", name, args }, options, () => members.delete(key));
       members.set(key, member);
     }
     return member.read();
@@ -116,9 +117,8 @@ export function createLiveQuery<A extends LiveQueryKey[], T>(
 }
 
 /** The query for one value of its arguments: runs while someone reads it, for all its readers. */
-function createMember<T>(call: () => Promise<T> | T, args: readonly unknown[], options: LiveQueryOptions, released: () => void): Member<T> {
-  const { onError, retry, name } = options;
-  const self = {}; // for the devtools
+function createMember<T>(call: () => Promise<T> | T, self: Subject, options: LiveQueryOptions, released: () => void): Member<T> {
+  const { onError, retry } = options;
   const { attempts = Infinity } = typeof retry === "object" ? retry : {};
 
   const create = (dispose: () => void): Member<T> => {
@@ -137,10 +137,13 @@ function createMember<T>(call: () => Promise<T> | T, args: readonly unknown[], o
         },
       }
     );
+    let shown: State<T> = { status: "loading" };
     const publish = (next: State<T>) => {
       if (disposed) return;
-      devtools()?.changed(self);
-      setState(next);
+      // The same value changes nothing for the queries and tasks that read this one.
+      if (shown.status !== "ready" || next.status !== "ready" || !Object.is(shown.value, next.value))
+        devtools()?.changed(self, shown.status === "loading" && next.status === "ready" ? "loaded" : undefined);
+      setState((shown = next));
     };
 
     let last: { current: T } | undefined;
@@ -149,7 +152,7 @@ function createMember<T>(call: () => Promise<T> | T, args: readonly unknown[], o
     /** Given to `onError` when a source went down during a run: the next run fails with it too. */
     let sourceError: { error: unknown } | undefined;
 
-    let inspected: QueryRun | undefined;
+    let inspected: Run | undefined;
     /** The next run is a retry, unless something changes before. */
     let retrying = false;
     const tracker = createTracker({
@@ -182,7 +185,7 @@ function createMember<T>(call: () => Promise<T> | T, args: readonly unknown[], o
       start: () => {
         sourceDown = false;
         return tracker.call(() => {
-          inspected = devtools()?.run(self, name, args, retrying);
+          inspected = devtools()?.run(self, retrying ? "retry" : undefined);
           retrying = false;
           try {
             return call();
@@ -234,7 +237,7 @@ function createMember<T>(call: () => Promise<T> | T, args: readonly unknown[], o
     return {
       read: () => {
         idle = false;
-        devtools()?.read(self, name, args);
+        devtools()?.read(self);
         if (untrack(state).status === "loading") reportWaiting();
         if (!insideLive()) return settled();
         // Read by `live()`: the state itself, never a pending promise. Not loaded yet: reported

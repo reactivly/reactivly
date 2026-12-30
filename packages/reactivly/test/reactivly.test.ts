@@ -329,6 +329,8 @@ describe("the types of createReactivly", () => {
     createReactivly({ live: { patch: "id" } });
     // @ts-expect-error depends on the call
     createReactivly({ live: { signal: new AbortController().signal } });
+    // @ts-expect-error the name of one query
+    createReactivly({ query: { name: "posts" } });
     // @ts-expect-error a task has no reader waiting for the error
     createReactivly({ task: { retry: { attempts: 3 } } });
   });

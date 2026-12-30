@@ -2,4 +2,7 @@
 "@reactivly/core": minor
 ---
 
-Add `@reactivly/core/devtools`: `enableDevtools()` prints why each live query ran again (which table, targeted value, file or query changed), and `inspect()` lists the queries read now with what they listen to. For development. `createLiveQuery` takes a `name` to show there.
+Add `@reactivly/core/devtools`, for development: `enableDevtools()` prints why each live query and each task ran again
+(which table, targeted value, file or query changed, a retry), `inspect()` lists them with what they listen to, and
+`onChange()` tells when that changed, for a live display. `createLiveQuery` and `createLiveTask` take a `name` to show
+there; without one, the file and line of the declaration are shown.
