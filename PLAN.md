@@ -36,6 +36,7 @@
 | `.table(t, { by, value })` (`/pg`) | Notifications ciblées sur les valeurs d'une colonne **désignée par le développeur**, sans migration de plus que `notifyTriggerSql(table)` (détails : section 7, jalon 12) |
 | `notifyTriggerSql(table)`, `channelFor(table)` (`@reactivly/core/pg`) | SQL du trigger `NOTIFY <table>_changes`, un par table, à lancer une fois dans une migration, ou créé par le listener avec `install: true` (section 7, jalon 13) |
 | `createTestSource()`, `watchLive()` (`@reactivly/core/testing`)       | Tester des requêtes live sans base : une fausse source déclenchée à la main, et l'attente de la prochaine valeur avec un délai maximum                                                                                                     |
+| `enableDevtools()` (`@reactivly/core/devtools`)                       | Dire pourquoi une requête s'est relancée, et ce qu'elle écoute. `@solidjs/signals/attribution` ne suffit pas : inactif avec un `node` sans `--conditions`, et il ne connaît pas le nom des tables. Le cœur et les sources écrivent dans un crochet global, vide par défaut|
 | `watchFile(path)` (`@reactivly/core/fs`)                              | Contenu du fichier comme accessor, via `from` ; watcher fermé au dernier lecteur, suit les remplacements atomiques                                                                                                                         |
 | `applyLiveUpdate`, `liveStates` (`@reactivly/core/client`)            | Appliquer les patches de `live(fn, { patch })` côté client : aucun transport ne sait le faire. Sans dépendance, pour tout runtime                                                                                                           |
 | `useLive(source)` (`@reactivly/core/react`) ; Vue plus tard | L'état entier d'une procédure live, patches ou non, repris quand il se termine. `source` a la forme de `subscriptionOptions` de tRPC, sans l'importer. Construit sur `createLiveStore` (`@reactivly/core/client`), sans framework |
@@ -193,6 +194,7 @@ examples/orpc/
 | `@reactivly/core/client`            | `applyLiveUpdate`, `applyPatch`, `liveStates`, `createLiveClient`, `createLiveStore` | — (ni Node, ni Solid : navigateur ou tout runtime)                   |
 | `@reactivly/core/react`             | `useLive`, `useLiveState`                            | `react`                                                              |
 | `@reactivly/core/testing`           | `createTestSource`, `watchLive`                      | — (aucun lanceur de tests imposé)                                    |
+| `@reactivly/core/devtools`          | `enableDevtools`                                     | — (développement)                                                    |
 | `@reactivly/core/vue` (plus tard)   | Composable `LiveState`                               | `vue`                                                                |
 
 Seul `@solidjs/signals` est une peer obligatoire ; les autres sont déclarées optionnelles dans `peerDependenciesMeta`.

@@ -26,6 +26,7 @@ Everything else is plain Solid:
 | Each client sees its own part of a shared list | Filter it in the connection's root (`createMemo`), serve it with `patch`: only the views that change are sent |
 | Read a value right after writing it | What the setter returns, or `flush(() => setX(…))` ([below](#reading-a-value-right-after-writing-it)) |
 | Manual invalidation | `refresh(posts)` in a mutation |
+| Know why a query runs again, or does not | [`enableDevtools()`](production.md#enabledevtoolsoptions--reactivlycoredevtools), in development |
 | Read an async value once | `await resolve(() => itemCount())` |
 
 ## Reading a value right after writing it

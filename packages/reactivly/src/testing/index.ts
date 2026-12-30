@@ -61,8 +61,12 @@ export function createTestSource(): TestSource {
     stop() {},
   });
   return {
-    table: (table, target) => tableAccessor(table, channels.channel(nameOf(table, target))),
-    channel: (name) => channels.channel(JSON.stringify([CHANNEL, name])),
+    table: (table, target) => {
+      const by = target && (typeof target.by === "string" ? target.by : target.by.name);
+      const label = by === undefined ? "" : `[${by}=${target!.value}]`;
+      return tableAccessor(table, channels.channel(nameOf(table, target), tableName(table) + label));
+    },
+    channel: (name) => channels.channel(JSON.stringify([CHANNEL, name]), name),
     stats: channels.stats,
     async close() {
       channels.clear();

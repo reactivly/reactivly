@@ -2,6 +2,7 @@ import pg from "pg";
 import type { Accessor } from "@solidjs/signals";
 import {
   channelFor,
+  columnName,
   dispatch,
   displayName,
   installSql,
@@ -437,9 +438,10 @@ export function createPgListener(config: PgListenerConfig): PgListener {
       const channel = channelFor(table);
       const name = options ? valueReaders(table, options.by, options.value) : tableReaders(table);
       tables.set(channel, table);
-      return tableAccessor(table, channels.channel(name));
+      const label = options ? `[${columnName(options.by)}=${String(options.value)}]` : "";
+      return tableAccessor(table, channels.channel(name, displayName(table) + label));
     },
-    channel: channels.channel,
+    channel: (name) => channels.channel(name),
     stats: channels.stats,
     async close() {
       closed = true;

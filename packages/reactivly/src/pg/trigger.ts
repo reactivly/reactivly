@@ -44,7 +44,7 @@ const md5 = (text: string) => createHash("md5").update(text).digest("hex");
 /** `name`, or a hash of it when it is too long. */
 const fit = (name: string) => (Buffer.byteLength(name) <= MAX_NAME ? name : `reactivly:${md5(name)}`);
 
-const columnName = (column: ColumnRef): string => {
+export const columnName = (column: ColumnRef): string => {
   const name = typeof column === "string" ? column : column?.name;
   if (typeof name !== "string" || !name) throw new TypeError("Expected a column name or a Drizzle column");
   return name;

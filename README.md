@@ -82,7 +82,7 @@ migration, or by the listener itself with `install: true`. [Getting started](htt
 | [Sources](https://github.com/reactivly/reactivly/blob/main/docs/sources.md) | Postgres, files, SQLite, MySQL; with Drizzle or Kysely |
 | [Sessions](https://github.com/reactivly/reactivly/blob/main/docs/sessions.md) | State the server keeps for one client, over WebSocket and SSE |
 | [Patterns](https://github.com/reactivly/reactivly/blob/main/docs/patterns.md) | What to use for each need, and the rules that come from Solid |
-| [In production](https://github.com/reactivly/reactivly/blob/main/docs/production.md) | Errors, slow clients, statistics, behaviour under load |
+| [In production](https://github.com/reactivly/reactivly/blob/main/docs/production.md) | Errors, slow clients, statistics, behaviour under load, devtools |
 | [Testing](https://github.com/reactivly/reactivly/blob/main/docs/testing.md) | Test your live queries without a database |
 
 ## Examples

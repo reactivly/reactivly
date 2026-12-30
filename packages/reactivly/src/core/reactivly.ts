@@ -44,6 +44,7 @@ const merge = (base: LiveQueryOptions, own: LiveQueryOptions | LiveTaskOptions =
   ({
     retry: mergeRetry(base.retry, own.retry),
     onError: own.onError ?? base.onError,
+    name: (own as LiveQueryOptions).name,
   }) satisfies Record<keyof LiveQueryOptions | keyof LiveTaskOptions, unknown>;
 
 /**

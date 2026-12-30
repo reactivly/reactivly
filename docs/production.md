@@ -2,7 +2,7 @@
 
 [Getting started](getting-started.md) · [Server](server.md) · [Client](client.md) · [Sources](sources.md) · [Sessions](sessions.md) · [Patterns](patterns.md) · **In production** · [Testing](testing.md)
 
-Errors, slow clients, figures to watch, and what holds under load.
+Errors, slow clients, figures to watch, what holds under load, and the devtools to understand it while you develop.
 
 ## Errors
 
@@ -41,6 +41,30 @@ listener.stats();  // { channels: 12, reconnects: 1 }
 - `runs`, `errors`, `retries`: runs of live queries since the start, those that failed, and those made by `retry`.
 - `tasks`, `taskRuns`, `taskErrors`, `taskRetries`: the same for the tasks of `createLiveTask`, counted apart.
 - `listener.stats()` (Postgres, MySQL, SQLite): tables and channels observed now, and how many times the source came back after a failure.
+
+## `enableDevtools(options?)` — `@reactivly/core/devtools`
+
+Why did this query run again? Why does it not? For development: call it once at startup.
+
+```ts
+import { enableDevtools } from "@reactivly/core/devtools";
+
+const devtools = process.env.NODE_ENV === "production" ? undefined : enableDevtools();
+// [reactivly] inbox("alice")  run 1, 12 ms  <- first read
+// [reactivly] inbox("alice")  run 2, 8 ms  <- messages[owner_id=alice] (now observed), users (now observed)
+// [reactivly] inbox("alice")  run 3, 8 ms  <- messages[owner_id=alice]
+
+devtools?.inspect();
+// [{ name: 'inbox("alice")', status: "ready", runs: 3, errors: 0, duration: 8,
+//    sources: [{ name: "messages[owner_id=alice]", changes: 1 }, { name: "users", changes: 0 }] }]
+```
+
+- **Name your queries**: `createLiveQuery(fn, { name: "inbox" })`. Without it, a query has the name of its function, and an arrow function given directly has none: it is shown as `query("alice")`.
+- `sources` is what the query listens to. A table missing there was not read before the first `await`. One still at `changes: 0` after you wrote to it was not notified: `by` names another value, for example.
+- `<- signal`: a signal, a store or a memo changed. The devtools only know the names of tables, channels, files and live queries.
+- `log` receives each run (`{ query, run, causes, duration, error }`) instead of the console; `false` for none. `stop()` turns everything off.
+- Arguments of queries are shown: keep it, and what `inspect()` returns, off production and public routes.
+- Only live queries: the tasks of `createLiveTask` are not shown.
 
 ## `dropSlowClients(clients, options?)` — `@reactivly/core`
 

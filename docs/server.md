@@ -97,6 +97,7 @@ A query shared by every reader, declared **at module level** and read like a sig
 - `live` sends one message per update. `refreshing` is only `true` while a client waits for a query it just moved to (new arguments not loaded yet), with its previous value.
 - `options.retry`: runs a failed query again while someone reads it (below). Without it, readers get the error, and the query waits for the next change.
 - `options.onError(error)`: called once for each failed run, whatever the number of readers, to log ([errors](production.md#errors)).
+- `options.name`: shown by the [devtools](production.md#enabledevtoolsoptions--reactivlycoredevtools). Defaults to the name of the function.
 - Calling it inside a root (a session) throws: a query declared per session would not be shared. Pass what depends on the client as arguments.
 
 ```ts

@@ -1,6 +1,7 @@
 // Internal: shared by the database sub-paths (pg, sqlite, mysql). Not an export entry.
 // Only depends on Solid: no Node built-ins, no driver.
 import { createMemo, from, runWithOwner, type Accessor } from "@solidjs/signals";
+import { devtools } from "./devtools.js";
 
 /** A table name, or a Drizzle table. */
 export type TableRef = string | object;
@@ -56,8 +57,8 @@ export interface ChannelsOptions {
 }
 
 export interface Channels {
-  /** A lazy accessor counting the changes on `name`; observed only while read. */
-  channel(name: string): Accessor<number>;
+  /** A lazy accessor counting the changes on `name`, observed only while read. The devtools show `label`. */
+  channel(name: string, label?: string): Accessor<number>;
   /** Records a change on `name`: its readers re-run (after the batch window). Ignored when nobody reads it. */
   notify(name: string): void;
   /**
@@ -85,11 +86,16 @@ export interface Channels {
  */
 export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {}): Channels {
   const { batch = 0 } = options;
-  const sinks = new Map<string, { bump(): void; fail(err: unknown): void }>();
+  const sinks = new Map<string, { bump(why?: string): void; fail(err: unknown): void }>();
   /** A channel's value: its change count, and the error of a source that is down. */
   type State = { version: number; error?: { value: unknown } };
   const accessors = new Map<string, Accessor<number>>();
-  const pending = new Set<string>();
+  /** With the reason for the devtools, when no data changed. */
+  const pending = new Map<string, string | undefined>();
+  const inspect = (name: string, why?: string) => {
+    const accessor = accessors.get(name);
+    if (accessor) devtools()?.changed(accessor, why);
+  };
   let window: ReturnType<typeof setTimeout> | undefined;
   let reconnects = 0;
   /** The source failed, and nothing worked since. */
@@ -108,15 +114,15 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
 
   const flushPending = () => {
     window = undefined;
-    const names = [...pending];
+    const changes = [...pending];
     pending.clear();
-    for (const name of names) sinks.get(name)?.bump();
+    for (const [name, why] of changes) sinks.get(name)?.bump(why);
   };
 
-  const notify = (name: string) => {
+  const notify = (name: string, why?: string) => {
     if (!sinks.has(name)) return;
-    if (batch <= 0) return sinks.get(name)!.bump();
-    pending.add(name);
+    if (batch <= 0) return sinks.get(name)!.bump(why);
+    if (!why || !pending.has(name)) pending.set(name, why);
     window ??= setTimeout(flushPending, batch);
   };
 
@@ -131,10 +137,14 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
             let state: State = { version: 0 };
             next(state);
             const sink = {
-              bump: () => next((state = { version: state.version + 1 })),
+              bump: (why?: string) => {
+                inspect(name, why);
+                next((state = { version: state.version + 1 }));
+              },
               fail: (err: unknown) => {
                 if (sinks.get(name) !== sink) return; // its readers left: it says nothing of the source now
                 down = true;
+                inspect(name, "failed");
                 next((state = { version: state.version, error: { value: err } }));
               },
             };
@@ -147,7 +157,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
                 // Not after a failure meanwhile: the readers keep the error until the source recovers.
                 if (sinks.get(name) !== sink || state.error) return;
                 cameBack(); // by itself, when the readers of the failure all left
-                notify(name);
+                notify(name, "now observed");
               })
               .catch((err: unknown) => sink.fail(err));
             return () => {
@@ -174,15 +184,16 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
     });
 
   // Found again at each read: an accessor may be kept longer than its channel has readers.
-  const channel = (name: string): Accessor<number> => () => {
+  const channel = (name: string, label = name): Accessor<number> => () => {
     let accessor = accessors.get(name);
     if (!accessor) accessors.set(name, (accessor = create(name)));
+    devtools()?.read(accessor, label);
     return accessor();
   };
 
   return {
     channel,
-    notify,
+    notify: (name) => notify(name),
     fail: (err, only = () => true) => {
       down = true;
       // Notifications batched before the failure must not clear it: only later ones, or recover().
@@ -191,7 +202,7 @@ export function createChannels(hooks: ChannelHooks, options: ChannelsOptions = {
     recover: (only = () => true) => {
       cameBack();
       // Pending batched notifications are covered by this re-run.
-      for (const sink of take(only)) sink.bump();
+      for (const sink of take(only)) sink.bump("reconnected");
     },
     active: () => [...sinks.keys()],
     stats: () => ({ channels: sinks.size, reconnects }),
